@@ -1,0 +1,50 @@
+# The MissionViz recording format — documentation
+
+This folder documents the **file format** of a MissionViz recording — what is
+inside a `.bag` file and how it is organized. It is written for someone who
+wants to *understand the format*, not the code.
+
+**Current status: schema `3.0-bag`** (object-based). One `.bag` file = one
+recording. The legacy part-based schemas (`1.0-bag`, `2.0-bag`) are a clean
+break: the reader refuses them with a clear error.
+
+## The big picture
+
+```mermaid
+flowchart LR
+    producer["Producer<br/>(notebook, demo generator,<br/>or the missionviz module)"]
+    bag[(".bag file<br/>one recording")]
+    app["MissionViz app"]
+    views["3D globe · 2D/3D plots<br/>timeline · inspectors"]
+
+    producer -->|"writes atomically<br/>(temp file + rename)"| bag
+    bag -->|"reads topics & messages"| app
+    app --> views
+```
+
+Everything the app shows — globe tracks, plots, the timeline, the object
+tree — comes out of the topics stored in that one file.
+
+## Documents
+
+| # | Document | What it explains |
+|---|---|---|
+| 1 | [Anatomy of a recording](01-anatomy-of-a-recording.md) | The topic layout inside the file: the reserved `/mviz/` namespace vs your own data topics, and what each reserved topic carries |
+| 2 | [Objects](02-objects.md) | The object model: snapshots, the object tree vs the position/TF tree, alive/dead states, abstract vs real objects, positions, geometry, and topic connections |
+| 3 | [Data topics](03-data-topics.md) | Free-form topic paths, the kind → ROS message type table, series columns, and catalog metadata (lifetime, units, decimation) |
+| 4 | [Events and segments](04-events-and-segments.md) | Timeline markers: events (with kinds, payloads, optional locations) and segments (named mission phases) |
+| 5 | [Time, frames and encoding](05-time-frames-encoding.md) | Epoch and `t`, absolute message stamps, reference frames, quaternion order, and the binary wire encoding the app uses to read series |
+| 6 | [Current status and lifecycle](06-current-status.md) | Version status, how the reader treats errors, how recordings are produced, and where the example recordings live |
+
+## Status at a glance
+
+| Aspect | Status |
+|---|---|
+| Current format | **schema 3.0-bag** — object-based, flat topic catalog |
+| Legacy formats | `1.0-bag` / `2.0-bag` **refused** at load (clean break, clear error) |
+| Reserved namespace | `/mviz/` — meta, events, objects, per-object topic connections |
+| Data topics | free-form paths under their own structure, never under `/mviz/` |
+| Object positions | only `EphemerisSample` (absolute) or `RelativeState` (relative) — never `NavSatFix` |
+| Object geometry | RViz-style `visualization_msgs/Marker` (mesh file address or primitives) |
+| Topic membership | per-object `TopicList` connections — a topic can belong to several objects |
+| Error policy | user errors are **reported, never corrected**; the offending information is ignored |
