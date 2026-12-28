@@ -1,4 +1,4 @@
-"""Generate the invented multi-part launch recording as schema 3.0-bag.
+"""Generate the invented multi-object launch recording as schema 3.0-bag.
 
     python cases/launch/make_bag.py
         -> cases/launch/invented-ascent-multipart.bag
@@ -7,27 +7,21 @@ The missionviz_msgs package lives at this repository's root, so generation is
 standalone. The output defaults to this case's own recording next to this
 file; set MVIZ_BAG_OUT to override the output recording path.
 
-The scenario, trajectory/orbit mathematics, events, segments, and telemetry
-series are retained from the original demo. The emission layer is now
-object-based: absolute and relative positions are carried by full Object
-snapshots on /mviz/objects, while telemetry lives in a FLAT catalog of
-free-form data topics outside the reserved /mviz/ namespace. Objects connect
-to those topics through /mviz/objects/<id>/topics TopicList messages; a topic
-may be connected to several objects. Subscriptions are TIME-VARYING: every
-change of an object's topic list during the recording is recorded as a new
-full-list TopicList at the change timestamp (see subscription_changes below).
-
-The internal _build_legacy_demo_recording() function is deliberately retained
-as the mathematical/data source. build_demo_recording() converts that source
-to the recording dict accepted by missionviz.translator.write_bag(), and main()
-publishes the resulting ROS1/lz4 bag atomically. Position snapshots are
-resampled to a deterministic 1 Hz grid. Original high-rate ephemeris series
-are retained as /ephemeris/<object> data topics for lossless compatibility;
-the reader additionally serves each intrinsic snapshot position as the virtual
-/mviz/objects/<id>/position topic. Legacy NavSatFix position topics are
-dropped, and bay/antenna relative position is represented by RELATIVE
-snapshots rather than duplicate /tf data topics. The other original
-relative-state edge series are retained as /tf/<object> data topics.
+The scenario (trajectories, orbit propagation, attitudes, events, segments,
+telemetry) is computed below and emitted directly in the object-based schema:
+absolute and relative positions are carried by full Object snapshots on
+/mviz/objects, telemetry lives in a FLAT catalog of free-form data topics
+outside the reserved /mviz/ namespace, and objects connect to those topics
+through /mviz/objects/<id>/topics TopicList messages (a topic may be
+connected to several objects). Subscriptions are TIME-VARYING: every change
+of an object's topic list during the recording is recorded as a new full-list
+TopicList at the change timestamp. Position snapshots are resampled to a
+deterministic 1 Hz grid; the high-rate ephemeris series are also retained as
+/ephemeris/<object> data topics, and the reader additionally serves each
+intrinsic snapshot position as the virtual /mviz/objects/<id>/position topic.
+The relative-state edge series are retained as /tf/<object> data topics for
+the objects that have one; the electronics bay and the antenna carry their
+relative position only inside their snapshots.
 
 Scenario (all invented, plausible-looking):
   - stage 1 (booster) burns 0-150 s, MECO-1, staging at 152 s; the booster then
@@ -96,8 +90,7 @@ def rnd(arr):
 def rnd6(arr):
     """Array-aware rounding to ~6 decimals, preserving shape.
 
-    Unlike the legacy scalar rnd() (3 decimals, 1-D only), this keeps full
-    numeric precision on NxM series (ECEF metres, quaternions, ...).
+    Keeps full numeric precision on NxM series (ECEF metres, quaternions, ...).
     """
     return np.round(np.asarray(arr, dtype=float), 6).tolist()
 
@@ -109,7 +102,7 @@ def trim(t, *arrs, t_start, t_end):
     return t[m], *[np.asarray(a)[m] for a in arrs]
 
 
-# ---------------- geodesy (WGS84); shared by legacy and schema-v2 topics ----
+# ---------------- geodesy (WGS84) ----------------
 def lla_to_ecef(lat_deg, lon_deg, alt):
     la, lo = np.radians(lat_deg), np.radians(lon_deg)
     N = 6378137.0 / np.sqrt(1 - E2 * np.sin(la) ** 2)
@@ -151,35 +144,39 @@ def enu_to_ecef(lat_deg, lon_deg, ve, vn, vu):
     ])
 
 
-def pos_topic(t, lat, lon, alt, t_start, t_end):
-    t, lat, lon, alt = trim(t, lat, lon, alt, t_start=t_start, t_end=t_end)
+# ---------------- flat schema-3 topic assembly ----------------
+def _flat(path, type_, units, frame, t_start, t_end, series,
+          const=False, interp="", max_points=0):
+    """One flat-catalog topic: path identity + TopicInfo fields + series."""
     return {
-        "name": "position", "type": "position_lla", "units": ["deg", "deg", "m"],
-        "frame": "LLA", "t_start": t_start, "t_end": t_end,
-        "series": {"t": rnd(t), "lat": rnd(lat), "lon": rnd(lon), "alt": rnd(alt)},
+        "path": path,
+        "name": path.rsplit("/", 1)[-1],
+        "type": type_,
+        "units": units,
+        "frame": frame,
+        "t_start": float(t_start),
+        "t_end": float(t_end),
+        "const": bool(const),
+        "interp": interp,
+        "max_points": int(max_points),
+        "series": series,
     }
 
 
-def scalar_topic(name, units, t, v, t_start, t_end):
+def scalar_topic(path, units, t, v, t_start, t_end):
     t, v = trim(t, v, t_start=t_start, t_end=t_end)
-    return {
-        "name": name, "type": "scalar", "units": units,
-        "t_start": t_start, "t_end": t_end,
-        "series": {"t": rnd(t), "v": rnd(v)},
-    }
+    return _flat(path, "scalar", units, "", t_start, t_end,
+                 {"t": rnd(t), "v": rnd(v)})
 
 
-def const_topic(name, units, value, t_start, t_end, text=False):
+def const_topic(path, units, value, t_start, t_end, text=False):
     """Constant variable: a single sample, flagged const + step.
     The UI shows these with a gray 45-degree zebra row in the timeline."""
-    return {
-        "name": name, "type": "text" if text else "scalar", "units": units,
-        "const": True, "interp": "step", "t_start": t_start, "t_end": t_end,
-        "series": {"t": [float(t_start)], "v": [value]},
-    }
+    return _flat(path, "text" if text else "scalar", units, "", t_start, t_end,
+                 {"t": [float(t_start)], "v": [value]}, const=True, interp="step")
 
 
-def matrix_const_topic(name, units, matrix, t_start, t_end, row_labels=None,
+def matrix_const_topic(path, units, matrix, t_start, t_end, row_labels=None,
                        column_labels=None, frame=""):
     """Constant 2-D Float64MultiArray, with optional row/column labels.
 
@@ -190,40 +187,33 @@ def matrix_const_topic(name, units, matrix, t_start, t_end, row_labels=None,
     """
     values = np.asarray(matrix, dtype=float)
     if values.ndim != 2:
-        raise ValueError(f"matrix topic {name!r} must be two-dimensional")
+        raise ValueError(f"matrix topic {path!r} must be two-dimensional")
     rows, cols = values.shape
     row_labels = list(row_labels or [f"row {i + 1}" for i in range(rows)])
     column_labels = list(column_labels or [f"col {i + 1}" for i in range(cols)])
     if len(row_labels) != rows or len(column_labels) != cols:
-        raise ValueError(f"matrix topic {name!r} labels do not match its shape")
-    return {
-        "name": name, "type": "matrix", "units": units, "frame": frame,
-        "const": True, "interp": "step", "t_start": t_start, "t_end": t_end,
-        "series": {
-            "t": [float(t_start)], "v": [values.tolist()],
-            "row_labels": [row_labels], "column_labels": [column_labels],
-        },
-    }
+        raise ValueError(f"matrix topic {path!r} labels do not match its shape")
+    return _flat(path, "matrix", units, frame, t_start, t_end,
+                 {"t": [float(t_start)], "v": [values.tolist()],
+                  "row_labels": [row_labels], "column_labels": [column_labels]},
+                 const=True, interp="step")
 
 
-def text_step_topic(name, t, v, t_start, t_end, max_points=0):
+def text_step_topic(path, t, v, t_start, t_end, max_points=0):
     """Sparse std_msgs/String samples; raw inspection still reads every sample."""
     t = np.asarray(t, dtype=float)
     values = [str(value) for value in v]
     if len(t) != len(values) or not len(t):
-        raise ValueError(f"text topic {name!r} needs equally sized, nonempty t/v series")
+        raise ValueError(f"text topic {path!r} needs equally sized, nonempty t/v series")
     m = (t >= t_start - 1e-9) & (t <= t_end + 1e-9)
     if not np.any(m):
-        raise ValueError(f"text topic {name!r} has no samples inside its lifetime")
-    return {
-        "name": name, "type": "text", "units": "", "interp": "step",
-        "t_start": float(t_start), "t_end": float(t_end),
-        "max_points": int(max_points),
-        "series": {"t": rnd(t[m]), "v": [value for value, keep in zip(values, m) if keep]},
-    }
+        raise ValueError(f"text topic {path!r} has no samples inside its lifetime")
+    return _flat(path, "text", "", "", t_start, t_end,
+                 {"t": rnd(t[m]), "v": [value for value, keep in zip(values, m) if keep]},
+                 interp="step", max_points=max_points)
 
 
-def step_topic(name, units, t, v, t_start, t_end):
+def step_topic(path, units, t, v, t_start, t_end):
     """Sparse/step topic: engineers emit a sample only when the value changes."""
     t = np.asarray(t, float)
     v = np.asarray(v)
@@ -235,14 +225,11 @@ def step_topic(name, units, t, v, t_start, t_end):
         if v[i] != v[i - 1]:
             keep_t.append(float(t[i]))
             keep_v.append(v[i])
-    return {
-        "name": name, "type": "scalar", "units": units, "interp": "step",
-        "t_start": t_start, "t_end": t_end,
-        "series": {"t": rnd(keep_t), "v": [float(x) for x in keep_v]},
-    }
+    return _flat(path, "scalar", units, "", t_start, t_end,
+                 {"t": rnd(keep_t), "v": [float(x) for x in keep_v]}, interp="step")
 
 
-# ---------------- quaternions (w,x,y,z), ENU frame at the part ----------------
+# ---------------- quaternions (w,x,y,z) ----------------
 def qmul(a, b):
     w1, x1, y1, z1 = a
     w2, x2, y2, z2 = b
@@ -264,7 +251,20 @@ def qaxis(axis, angle):
 IDENT = [1.0, 0.0, 0.0, 0.0]
 
 
-# ---------------- vectorized quaternion math (w,x,y,z) for schema-v2 series --
+def attitude_topic(path, t_start, t_end, qarr=None, t=None):
+    """Body-frame attitude quaternion series (w,x,y,z) in the local ENU frame."""
+    if qarr is None:
+        ts = np.arange(t_start, t_end + DT, DT)
+        qarr = [IDENT] * len(ts)
+    else:
+        tt, qq = trim(np.asarray(t, float), np.asarray(qarr, dtype=object), t_start=t_start, t_end=t_end)
+        ts = tt
+        qarr = list(qq)
+    return _flat(path, "quaternion", "1", "body", t_start, t_end,
+                 {"t": rnd(ts), "q": [[round(float(c), 6) for c in q] for q in qarr]})
+
+
+# ---------------- vectorized quaternion math (w,x,y,z) ----------------
 def qmul_vec(a, b):
     """Hamilton product of quaternion arrays (...,4); same formula as qmul()."""
     a = np.asarray(a, dtype=float)
@@ -356,7 +356,7 @@ def enu_to_ecef_quat(lat_deg, lon_deg):
 
 
 def attitude_arrays(t):
-    """Per-sample body quaternions (w,x,y,z) in the ENU frame, per part role.
+    """Per-sample body quaternions (w,x,y,z) in the ENU frame, per object role.
 
     Vehicle: gravity turn — pitch from vertical toward the (eastward) velocity
     heading. Booster: same until staging, then flips to retrograde and tumbles.
@@ -405,23 +405,7 @@ def attitude_arrays(t):
     return {"vehicle": veh_q, "booster": boost_q, "fairing": fair_q, "satellite": sat_q}
 
 
-def tf_topic(t_start, t_end, qarr=None, t=None):
-    """ROS-style TF: body-frame orientation quaternions (w,x,y,z) in ENU."""
-    if qarr is None:
-        ts = np.arange(t_start, t_end + DT, DT)
-        qarr = [IDENT] * len(ts)
-    else:
-        tt, qq = trim(np.asarray(t, float), np.asarray(qarr, dtype=object), t_start=t_start, t_end=t_end)
-        ts = tt
-        qarr = list(qq)
-    return {
-        "name": "TF", "type": "quaternion", "units": "1", "frame": "body",
-        "t_start": t_start, "t_end": t_end,
-        "series": {"t": rnd(ts), "q": [[round(float(c), 6) for c in q] for q in qarr]},
-    }
-
-
-# ------ schema-v2 topic builders (legacy trajectory compatibility preserved) --
+# ------ trajectory series builders (ephemeris / relative state) ------
 EPHEMERIS_PROPAGATOR = "MissionViz demo / numerical gradient"
 
 
@@ -442,16 +426,15 @@ def gradient_or_zeros(arr, tg):
     return np.gradient(arr, np.asarray(tg, dtype=float), axis=0)
 
 
-def ephemeris_topic(part_id, tg, pos_ecef, t_start, t_end, max_points=4000, Q=None):
-    """Absolute ephemeris topic (missionviz_msgs/EphemerisSample).
+def ephemeris_series(object_id, tg, pos_ecef, Q=None):
+    """Absolute ECEF state series (EphemerisSample columns) on the grid tg.
 
     position is Nx3 ECEF m; velocity/acceleration (Nx3) come from numpy
-    gradient on the sample time grid (zeros for single-sample topics). Q is
+    gradient on the sample time grid (zeros for single-sample series). Q is
     the optional absolute attitude (Nx4 [w,x,y,z], body frame in ECEF) embedded
     as EphemerisSample.orientation. Scalar metadata — frame=1 (FRAME_ECEF),
     time_system=0 (TIME_UTC), center_body, propagator, object_id, frame_id —
-    is broadcast by append_series. max_points bounds browser LOD only; the
-    bag keeps every sample.
+    is broadcast by append_series.
     """
     tg = np.asarray(tg, dtype=float)
     pos = np.asarray(pos_ecef, dtype=float).reshape(len(tg), 3)
@@ -466,31 +449,33 @@ def ephemeris_topic(part_id, tg, pos_ecef, t_start, t_end, max_points=4000, Q=No
         "time_system": 0,          # TIME_UTC
         "center_body": "EARTH",
         "propagator": EPHEMERIS_PROPAGATOR,
-        "object_id": part_id,
+        "object_id": object_id,
         "frame_id": "ecef",
     }
     if Q is not None:
         series["orientation"] = np.round(
             qnormalize_vec(np.asarray(Q, dtype=float).reshape(len(tg), 4)), 9)
-    return {
-        "name": "ephemeris", "type": "ephemeris",
-        "units": ["m", "m/s", "m/s^2"], "frame": "ECEF",
-        "t_start": float(t_start), "t_end": float(t_end),
-        "max_points": int(max_points),
-        "series": series,
-    }
+    return series
 
 
-def relative_state_topic(target_id, reference_id, tg, pos_rel, vel_rel, q_rel,
-                         t_start, t_end, max_points=4000):
-    """Body-frame relative state topic (missionviz_msgs/RelativeState).
+def ephemeris_topic(path, object_id, tg, pos_ecef, t_start, t_end, max_points=4000, Q=None):
+    """Absolute ephemeris data topic (missionviz_msgs/EphemerisSample).
+
+    max_points bounds browser LOD only; the bag keeps every sample.
+    """
+    return _flat(path, "ephemeris", ["m", "m/s", "m/s^2"], "ECEF", t_start, t_end,
+                 ephemeris_series(object_id, tg, pos_ecef, Q), max_points=max_points)
+
+
+def relative_state_series(target_id, reference_id, tg, pos_rel, vel_rel, q_rel):
+    """Body-frame relative state series (RelativeState columns).
 
     position/velocity are Nx3 in the reference (parent) body frame, orientation
     is Nx4 [w,x,y,z] of the target relative to the parent body:
     q_child = q_parent * q_rel, p_child = p_parent + R(q_parent) * p_rel.
-    angular_velocity and covariance are optional and emitted as zeros.
-    Scalar metadata (frame_type=1 FRAME_BODY, reference_id, target_id,
-    frame_id=<parent>_body) is broadcast by append_series.
+    angular_velocity and covariance are emitted as zeros. Scalar metadata
+    (frame_type=1 FRAME_BODY, reference_id, target_id, frame_id=<parent>_body)
+    is broadcast by append_series.
     """
     tg = np.asarray(tg, dtype=float)
     n = len(tg)
@@ -499,26 +484,162 @@ def relative_state_topic(target_id, reference_id, tg, pos_rel, vel_rel, q_rel,
     q_rel = qnormalize_vec(np.asarray(q_rel, dtype=float).reshape(n, 4))
     frame_id = f"{reference_id}_body"
     return {
-        "name": "relative_state", "type": "relative_state",
-        "units": ["m", "m/s", "1"], "frame": frame_id,
-        "t_start": float(t_start), "t_end": float(t_end),
-        "max_points": int(max_points),
-        "series": {
-            "t": rnd6(tg),
-            "position": rnd6(pos_rel),
-            "velocity": rnd6(vel_rel),
-            "orientation": rnd6(q_rel),
-            "angular_velocity": rnd6(np.zeros((n, 3))),
-            "covariance": rnd6(np.zeros((n, 36))),
-            "frame_type": 1,           # FRAME_BODY
-            "reference_id": reference_id,
-            "target_id": target_id,
-            "frame_id": frame_id,
-        },
+        "t": rnd6(tg),
+        "position": rnd6(pos_rel),
+        "velocity": rnd6(vel_rel),
+        "orientation": rnd6(q_rel),
+        "angular_velocity": rnd6(np.zeros((n, 3))),
+        "covariance": rnd6(np.zeros((n, 36))),
+        "frame_type": 1,           # FRAME_BODY
+        "reference_id": reference_id,
+        "target_id": target_id,
+        "frame_id": frame_id,
     }
 
 
-def _build_legacy_demo_recording() -> dict:
+def relative_state_topic(path, target_id, reference_id, tg, pos_rel, vel_rel, q_rel,
+                         t_start, t_end, max_points=4000):
+    """Relative-state data topic (missionviz_msgs/RelativeState)."""
+    series = relative_state_series(target_id, reference_id, tg, pos_rel, vel_rel, q_rel)
+    return _flat(path, "relative_state", ["m", "m/s", "1"], series["frame_id"],
+                 t_start, t_end, series, max_points=max_points)
+
+
+# ---------------------------------------------------------------------------
+# Object snapshots and geometry
+# ---------------------------------------------------------------------------
+
+SNAPSHOT_DT = 1.0
+
+# The kick stage stays alive through the end of the recording and deactivates
+# at the recording boundary (T) — no mid-mission death event is invented.
+KICK_STAGE_DEACTIVATION = T
+
+
+def _marker(kind: str, scale, color) -> dict:
+    """Create an RViz primitive marker using metres and RGBA floats."""
+    return {
+        "type": kind,
+        "scale": [float(v) for v in scale],
+        "color": [float(v) for v in color],
+    }
+
+
+# RViz cylinder scale.x/y are diameters and scale.z is the length. Cube scales
+# are full side lengths. Colors are deterministic demo choices.
+GEOMETRY = {
+    "vehicle": _marker("cylinder", (5.0, 5.0, 20.0), (0.75, 0.75, 0.75, 1.0)),
+    "electronics_bay": _marker("cube", (1.2, 1.2, 0.8), (0.20, 0.55, 0.90, 1.0)),
+    "antenna": _marker("cylinder", (0.20, 0.20, 3.0), (0.95, 0.65, 0.15, 1.0)),
+    "booster": _marker("cylinder", (5.0, 5.0, 30.0), (0.80, 0.35, 0.20, 1.0)),
+    "fairing_a": _marker("cylinder", (5.0, 5.0, 6.0), (0.85, 0.85, 0.90, 1.0)),
+    "fairing_b": _marker("cylinder", (5.0, 5.0, 6.0), (0.65, 0.70, 0.80, 1.0)),
+    "kick_stage": _marker("cylinder", (2.4, 2.4, 4.0), (0.55, 0.80, 0.45, 1.0)),
+    "satellite": _marker("cube", (2.0, 2.0, 2.0), (0.95, 0.80, 0.20, 1.0)),
+    "boat": _marker("cube", (8.0, 45.0, 7.0), (0.20, 0.45, 0.75, 1.0)),
+    "control_center": _marker("cube", (40.0, 30.0, 25.0), (0.55, 0.55, 0.60, 1.0)),
+}
+
+
+def _snapshot_times(born: float, died: float | None, object_id: str) -> list[tuple[float, int]]:
+    """Return chronological (time, state) pairs for one object's snapshots.
+
+    A deactivated object gets a final full snapshot at its exact death time;
+    regular samples strictly precede it, avoiding duplicate virtual-position
+    timestamps.  Earth retains the single-sample ephemeris semantics.
+    """
+    if object_id == "earth":
+        return [(0.0, 0)]
+    if died is None:
+        ts = np.arange(float(born), T + SNAPSHOT_DT * 0.5, SNAPSHOT_DT, dtype=float)
+        ts = ts[ts <= T + 1e-9]
+        if not len(ts) or ts[-1] < T - 1e-9:
+            ts = np.append(ts, T)
+        return [(round(float(t), 6), 0) for t in ts]
+    ts = np.arange(float(born), float(died), SNAPSHOT_DT, dtype=float)
+    ts = ts[ts < float(died) - 1e-9]
+    samples = [(round(float(t), 6), 0) for t in ts]
+    samples.append((round(float(died), 6), 1))
+    return samples
+
+
+def _source_series(series: dict, key: str, width: int) -> tuple[np.ndarray, np.ndarray]:
+    t = np.asarray(series["t"], dtype=float)
+    values = np.asarray(series[key], dtype=float).reshape(len(t), width)
+    return t, values
+
+
+def _interpolate_source(source_t: np.ndarray, values: np.ndarray, query_t: np.ndarray) -> np.ndarray:
+    """Interpolate each column, broadcasting a single-source-sample series."""
+    query_t = np.asarray(query_t, dtype=float)
+    if len(source_t) == 1:
+        return np.repeat(values[:1], len(query_t), axis=0)
+    return np.column_stack([np.interp(query_t, source_t, values[:, j]) for j in range(values.shape[1])])
+
+
+def _rounded_vector(values) -> list[float]:
+    return [round(float(v), 6) for v in values]
+
+
+def _ephemeris_snapshot_position(object_id: str, series: dict, query_t: np.ndarray) -> list[dict]:
+    source_t, position = _source_series(series, "position", 3)
+    _, velocity = _source_series(series, "velocity", 3)
+    _, acceleration = _source_series(series, "acceleration", 3)
+    p = _interpolate_source(source_t, position, query_t)
+    v = _interpolate_source(source_t, velocity, query_t)
+    a = _interpolate_source(source_t, acceleration, query_t)
+    # Absolute attitude travels with the ephemeris source (EphemerisSample.
+    # orientation, body frame in ECEF); interpolate + renormalize like the
+    # relative snapshot path does for its orientation.
+    q = None
+    if "orientation" in series:
+        source_tq, orientation = _source_series(series, "orientation", 4)
+        q = qnormalize_vec(_interpolate_source(source_tq, orientation, query_t))
+    out = []
+    for i in range(len(query_t)):
+        d = {
+            "type": "ephemeris",
+            "position": _rounded_vector(p[i]),
+            "velocity": _rounded_vector(v[i]),
+            "acceleration": _rounded_vector(a[i]),
+            "frame": 1,  # FRAME_ECEF
+            "time_system": 0,  # TIME_UTC
+            "center_body": "EARTH",
+            "frame_id": "ecef",
+            "object_id": object_id,
+            "propagator": EPHEMERIS_PROPAGATOR,
+        }
+        if q is not None:
+            d["orientation"] = [round(float(x), 9) for x in q[i]]
+        out.append(d)
+    return out
+
+
+def _relative_snapshot_position(object_id: str, series: dict, query_t: np.ndarray) -> list[dict]:
+    source_t, position = _source_series(series, "position", 3)
+    _, velocity = _source_series(series, "velocity", 3)
+    _, orientation = _source_series(series, "orientation", 4)
+    p = _interpolate_source(source_t, position, query_t)
+    v = _interpolate_source(source_t, velocity, query_t)
+    q = _interpolate_source(source_t, orientation, query_t)
+    q = qnormalize_vec(q)
+    return [
+        {
+            "type": "relative",
+            "reference_id": "vehicle",
+            "target_id": object_id,
+            "frame_type": 1,  # FRAME_BODY
+            "frame_id": "vehicle_body",
+            "position": _rounded_vector(p[i]),
+            "velocity": _rounded_vector(v[i]),
+            "orientation": _rounded_vector(q[i]),
+        }
+        for i in range(len(query_t))
+    ]
+
+
+def build_demo_recording() -> dict:
+    """Build the deterministic schema-3 recording dict (scenario + emission)."""
     t = np.arange(0.0, T + DT, DT)
     alt = np.interp(t, [k[0] for k in KF], [k[1] for k in KF])
     down = np.interp(t, [k[0] for k in KF], [k[2] for k in KF])
@@ -643,24 +764,22 @@ def _build_legacy_demo_recording() -> dict:
     th_2_t, th_2_v = thrust(154, 450, 1200.0)
     th_k_t, th_k_v = thrust(460, 520, 300.0)
 
-    # ---- attitudes (real TF quaternions) ----
+    # ---- attitudes (body-in-ENU quaternions) ----
     att = attitude_arrays(t)
 
-    # ---- schema v2: absolute ECEF ephemeris + body-relative state topics ----
-    # Derived from the SAME legacy trajectory samples converted to ECEF with
+    # ---- absolute ECEF ephemeris + body-relative state ----
+    # Derived from the same trajectory samples converted to ECEF with
     # lla_to_ecef, plus small parent-body offsets that are held through each
     # link's frame_edges_killed time and fade linearly to zero over 5 s, so the
-    # new absolute trajectories join the legacy independent ones smoothly and
+    # adjusted absolute trajectories join the independent ones smoothly and
     # the relative series remain valid after link kill for pose reconstruction.
-    # Legacy position/attitude compatibility series are preserved; other demo
-    # channels are intentionally refined rather than claimed byte-identical.
     PARENT_ID = "vehicle"
 
     def vehicle_on_grid(tg):
         """Parent (vehicle) absolute ECEF position (N,3) and body-in-ECEF
         attitude quaternion (N,4) [w,x,y,z] on an arbitrary time grid.
 
-        q_ecef = q_enu(lat,lon) * q_legacy_tf, normalized; lat/lon/alt are
+        q_ecef = q_enu(lat,lon) * q_body_enu, normalized; lat/lon/alt are
         interpolated from the vehicle's own trajectory grid.
         """
         tg = np.asarray(tg, dtype=float)
@@ -678,24 +797,25 @@ def _build_legacy_demo_recording() -> dict:
                                     np.asarray(attitude_arrays(tg)["vehicle"], dtype=float)))
         return P, Q
 
-    def child_v2_topics(part_id, tg, P_leg, q_legacy_enu, offset_body, t_kill,
-                        t_start, t_end, rel_max_points=4000):
-        """Ephemeris + relative_state topics for one child of the vehicle.
+    def child_trajectory_topics(object_id, tg, pos_ecef, q_enu, offset_body, t_kill,
+                                t_start, t_end, rel_max_points=4000):
+        """Ephemeris + relative-state topics for one child of the vehicle.
 
-        P_leg: (N,3) legacy absolute ECEF position on grid tg.
-        q_legacy_enu: legacy body-in-ENU quaternions on grid tg.
-        offset_body: local offset in the parent body frame, applied to the NEW
-        absolute trajectory, held through t_kill, faded to zero over 5 s.
+        pos_ecef: (N,3) absolute ECEF position on grid tg; q_enu: body-in-ENU
+        quaternions on grid tg. offset_body is a local offset in the parent
+        body frame, applied to the absolute trajectory, held through t_kill
+        and faded to zero over 5 s.
         """
         tg = np.asarray(tg, dtype=float)
         P_par, Q_par = vehicle_on_grid(tg)
         w = fade_weight(tg, t_kill)
-        P_adj = (np.asarray(P_leg, dtype=float).reshape(len(tg), 3)
+        P_adj = (np.asarray(pos_ecef, dtype=float).reshape(len(tg), 3)
                  + w[:, None] * qrotate_vec(Q_par, np.asarray(offset_body, dtype=float)))
         la, lo, _ = ecef_to_lla_vec(P_adj)
         Q_child = qnormalize_vec(qmul_vec(enu_to_ecef_quat(la, lo),
-                                          np.asarray(q_legacy_enu, dtype=float)))
-        eph = ephemeris_topic(part_id, tg, P_adj, t_start, t_end, Q=Q_child)
+                                          np.asarray(q_enu, dtype=float)))
+        eph = ephemeris_topic(f"/ephemeris/{object_id}", object_id, tg, P_adj,
+                              t_start, t_end, Q=Q_child)
         # Relative state in the parent body frame, from the ADJUSTED absolute
         # trajectories (valid before and after the link kill):
         #   q_rel = conj(q_parent_ecef) * q_child_ecef
@@ -704,81 +824,88 @@ def _build_legacy_demo_recording() -> dict:
         p_rel = qrotate_vec(Q_par_inv, P_adj - P_par)
         v_rel = gradient_or_zeros(p_rel, tg)
         q_rel = qnormalize_vec(qmul_vec(Q_par_inv, Q_child))
-        rel = relative_state_topic(part_id, PARENT_ID, tg, p_rel, v_rel, q_rel,
-                                   t_start, t_end, max_points=rel_max_points)
+        rel = relative_state_topic(f"/tf/{object_id}", object_id, PARENT_ID, tg,
+                                   p_rel, v_rel, q_rel, t_start, t_end,
+                                   max_points=rel_max_points)
         return eph, rel
 
-    v2_topics = {}
+    # ---- position sources: the series each object's snapshots sample ----
+    position_sources = {}
 
-    # Earth: the legacy position anchor is a single sample at t=0, so the
-    # ephemeris is single-sample too and gets zero velocity/acceleration.
-    # Attitude: identity body-in-ENU (its legacy TF topic) -> ENU frame at (0,0).
-    v2_topics["earth"] = [ephemeris_topic(
-        "earth", np.array([0.0]), np.asarray(lla_to_ecef(0.0, 0.0, 0.0)).reshape(1, 3),
-        0.0, T, Q=enu_to_ecef_quat(0.0, 0.0).reshape(1, 4))]
+    # Earth: single-sample ephemeris anchor at t=0 (zero velocity/acceleration);
+    # attitude is the ENU frame at (0,0).
+    eph_earth = ephemeris_topic(
+        "/ephemeris/earth", "earth", np.array([0.0]),
+        np.asarray(lla_to_ecef(0.0, 0.0, 0.0)).reshape(1, 3),
+        0.0, T, Q=enu_to_ecef_quat(0.0, 0.0).reshape(1, 4))
+    position_sources["earth"] = eph_earth["series"]
 
     # Vehicle: full 0..T trajectory (also the reference parent of every
-    # relative_state topic below). Position and absolute attitude come from
+    # relative-state topic below). Position and absolute attitude come from
     # vehicle_on_grid so the two can never disagree.
     P_veh, Q_veh = vehicle_on_grid(t)
-    v2_topics["vehicle"] = [ephemeris_topic("vehicle", t, P_veh, 0.0, T, Q=Q_veh)]
+    eph_vehicle = ephemeris_topic("/ephemeris/vehicle", "vehicle", t, P_veh, 0.0, T, Q=Q_veh)
+    position_sources["vehicle"] = eph_vehicle["series"]
 
-    # Stationary surface parts: constant ECEF position -> zero velocity.
-    # Attitude: identity body-in-ENU (their legacy TF topics) -> the ENU frame
-    # at their fixed position.
+    # Stationary surface objects: constant ECEF position -> zero velocity;
+    # attitude is the ENU frame at the fixed position.
     P_boat = np.asarray(lla_to_ecef(np.full_like(t, boat_lat),
                                     np.full_like(t, boat_lon),
                                     np.zeros_like(t))).T
     la_b, lo_b, _ = ecef_to_lla_vec(P_boat)
-    v2_topics["boat"] = [ephemeris_topic(
-        "boat", t, P_boat, 0.0, T, Q=enu_to_ecef_quat(la_b, lo_b))]
+    eph_boat = ephemeris_topic("/ephemeris/boat", "boat", t, P_boat, 0.0, T,
+                               Q=enu_to_ecef_quat(la_b, lo_b))
+    position_sources["boat"] = eph_boat["series"]
     P_cc = np.asarray(lla_to_ecef(np.full_like(t, LAT0 + 0.01),
                                   np.full_like(t, LON0),
                                   np.full_like(t, 12.0))).T
     la_c, lo_c, _ = ecef_to_lla_vec(P_cc)
-    v2_topics["control_center"] = [ephemeris_topic(
-        "control_center", t, P_cc, 0.0, T, Q=enu_to_ecef_quat(la_c, lo_c))]
+    eph_cc = ephemeris_topic("/ephemeris/control_center", "control_center", t, P_cc,
+                             0.0, T, Q=enu_to_ecef_quat(la_c, lo_c))
+    position_sources["control_center"] = eph_cc["series"]
 
     # Booster: offset [0,0,-18] m in the vehicle body, held through staging
-    # (152 s), fading out by 157 s; lifetime follows the part (0..impact).
+    # (152 s), fading out by 157 s; lifetime follows the object (0..impact).
     m_b = t <= t_impact_b + 1e-9
     tg_b = t[m_b]
-    eph_b, rel_b = child_v2_topics(
+    eph_b, rel_b = child_trajectory_topics(
         "booster", tg_b,
         np.asarray(lla_to_ecef(lat[m_b], b_lon[m_b], b_alt[m_b])).T,
         np.asarray(att["booster"], dtype=float)[m_b],
         (0.0, 0.0, -18.0), t_stag, 0.0, t_impact_b)
-    v2_topics["booster"] = [eph_b, rel_b]
+    position_sources["booster"] = eph_b["series"]
 
     # Fairing halves: offsets [±3,0,4] m, held through fairing separation
     # (200 s), fading out by 205 s; lifetime 0..impact.
     m_f = t <= t_impact_f + 1e-9
     tg_f = t[m_f]
     att_fair = np.asarray(att["fairing"], dtype=float)[m_f]
-    for part_id, lat_arr, offset in (("fairing_a", f_lat_a, (3.0, 0.0, 4.0)),
-                                     ("fairing_b", f_lat_b, (-3.0, 0.0, 4.0))):
-        eph_f, rel_f = child_v2_topics(
-            part_id, tg_f,
-            np.asarray(lla_to_ecef(lat_arr[m_f], f_lon[m_f], f_alt[m_f])).T,
-            att_fair, offset, t_fair, 0.0, t_impact_f)
-        v2_topics[part_id] = [eph_f, rel_f]
+    eph_fa, rel_fa = child_trajectory_topics(
+        "fairing_a", tg_f,
+        np.asarray(lla_to_ecef(f_lat_a[m_f], f_lon[m_f], f_alt[m_f])).T,
+        att_fair, (3.0, 0.0, 4.0), t_fair, 0.0, t_impact_f)
+    eph_fb, rel_fb = child_trajectory_topics(
+        "fairing_b", tg_f,
+        np.asarray(lla_to_ecef(f_lat_b[m_f], f_lon[m_f], f_alt[m_f])).T,
+        att_fair, (-3.0, 0.0, 4.0), t_fair, 0.0, t_impact_f)
+    position_sources["fairing_a"] = eph_fa["series"]
+    position_sources["fairing_b"] = eph_fb["series"]
 
     # Kick stage: born 460 s, offset [0,0,-8] m held through SECO (520 s),
-    # fading out by 525 s; new topics cover 460..T.
+    # fading out by 525 s; topics cover 460..T.
     m_k = t >= 460.0 - 1e-9
     tg_k = t[m_k]
-    eph_k, rel_k = child_v2_topics(
+    eph_k, rel_k = child_trajectory_topics(
         "kick_stage", tg_k,
         np.asarray(lla_to_ecef(kick_lat[m_k], kick_lon[m_k], kick_alt[m_k])).T,
         np.asarray(att_kick, dtype=float)[m_k],
         (0.0, 0.0, -8.0), t_sep, 460.0, T)
-    v2_topics["kick_stage"] = [eph_k, rel_k]
+    position_sources["kick_stage"] = eph_k["series"]
 
-    # Satellite: born at 0 (payload onboard before SECO). New topics cover
-    # 0..T — before 520 s the vehicle trajectory plus the [0,0,8] m offset;
-    # from 520 s the existing fine-grid (0.25 s) satellite trajectory with the
-    # offset held through 520 s and faded out by 525 s. The legacy position/TF
-    # topics keep their 520..T lifetimes untouched.
+    # Satellite: born at 0 (payload onboard before SECO). Topics cover 0..T —
+    # before 520 s the vehicle trajectory plus the [0,0,8] m offset; from 520 s
+    # the fine-grid (0.25 s) satellite trajectory with the offset held through
+    # 520 s and faded out by 525 s.
     tg_s_pre = t[t < t_sep]
     tg_s = np.concatenate((tg_s_pre, t_sat))
     P_leg_s = np.vstack((
@@ -787,27 +914,24 @@ def _build_legacy_demo_recording() -> dict:
                                np.interp(tg_s_pre, t, alt))).T,
         np.asarray(lla_to_ecef(sat_lat_f, sat_lon_f, sat_alt_f)).T,
     ))
-    eph_s, rel_s = child_v2_topics(
+    eph_s, rel_s = child_trajectory_topics(
         "satellite", tg_s, P_leg_s,
         np.asarray(attitude_arrays(tg_s)["satellite"], dtype=float),
         (0.0, 0.0, 8.0), t_sep, 0.0, T, rel_max_points=12000)
-    v2_topics["satellite"] = [eph_s, rel_s]
+    position_sources["satellite"] = eph_s["series"]
 
-    # Electronics bay: TF-only part — no absolute ephemeris. Fixed [0,0,6] m
-    # local offset in the vehicle body and identity relative orientation over
-    # 0..T; its origin is reconstructed through this relative edge.
+    # Electronics bay and antenna: relative-position objects whose position
+    # lives only inside their snapshots (no /tf data topic of their own).
+    # Fixed local offsets in the vehicle body, identity relative orientation.
     p_rel_e = np.tile(np.array([0.0, 0.0, 6.0]), (len(t), 1))
-    v2_topics["electronics_bay"] = [relative_state_topic(
+    position_sources["electronics_bay"] = relative_state_series(
         "electronics_bay", PARENT_ID, t, p_rel_e, gradient_or_zeros(p_rel_e, t),
-        np.tile(np.array(IDENT), (len(t), 1)), 0.0, T)]
-
-    # Antenna: a second TF-only child of the absolute vehicle reference. Its
-    # fixed offset places it 1.5 m above the electronics bay without giving
-    # either part an absolute track or violating the absolute-parent contract.
+        np.tile(np.array(IDENT), (len(t), 1)))
+    # The antenna's fixed offset places it 1.5 m above the electronics bay.
     p_rel_a = np.tile(np.array([0.0, 0.0, 7.5]), (len(t), 1))
-    v2_topics["antenna"] = [relative_state_topic(
+    position_sources["antenna"] = relative_state_series(
         "antenna", PARENT_ID, t, p_rel_a, gradient_or_zeros(p_rel_a, t),
-        np.tile(np.array(IDENT), (len(t), 1)), 0.0, T)]
+        np.tile(np.array(IDENT), (len(t), 1)))
 
     # ---- event locations: one of the two position messages per event ----
     # Absolute events carry a missionviz_msgs/EphemerisSample (ECEF, frame=1);
@@ -884,528 +1008,183 @@ def _build_legacy_demo_recording() -> dict:
     pressure = 101325.0 - 40.0 * np.sin(2 * np.pi * t / 300.0)
     temperature = 288.0 - 3.0 * np.sin(2 * np.pi * t / 360.0)
 
-    parts = [
-        {
-            # Earth as a part: owns global environment topics + a position anchor
-            "id": "earth", "label": "Earth", "parent": None,
-            "born": 0.0, "died": None, "model": None,
-            "topics": [
-                tf_topic(0.0, T),
-                pos_topic(np.array([0.0]), np.array([0.0]), np.array([0.0]), np.array([0.0]), 0.0, T),
-                scalar_topic("rotation/angle_deg", "deg", t, 2.5 * t / T, 0.0, T),
-                scalar_topic("sun/elevation_deg", "deg", t, elev, 0.0, T),
-                scalar_topic("sun/azimuth_deg", "deg", t, azim, 0.0, T),
-                step_topic("sun/illumination", "1", t, illum, 0.0, T),  # sparse: sample only on change
-                scalar_topic("wind/speed", "m/s", t, wind_speed, 0.0, T),
-                scalar_topic("wind/dir", "deg", t, wind_dir, 0.0, T),
-                scalar_topic("atmosphere/humidity", "1", t, humidity, 0.0, T),
-                scalar_topic("atmosphere/pressure", "Pa", t, pressure, 0.0, T),
-                scalar_topic("atmosphere/temperature", "K", t, temperature, 0.0, T),
-            ],
-        },
-        {
-            "id": "vehicle", "label": "Vehicle (stage 2)", "parent": None,
-            "born": 0.0, "died": None,
-            "model": {"kind": "rocket", "body_length": 20.0, "body_radius": 2.5, "nose_length": 6.0, "engines": 1},
-            "topics": [
-                tf_topic(0.0, T, att["vehicle"], t),
-                pos_topic(t, lat, lon, alt, 0.0, T),
-                scalar_topic("alt", "m", t, alt, 0.0, T),
-                scalar_topic("speed", "m/s", t, spd, 0.0, T),
-                scalar_topic("stage2/thrust", "kN", th_2_t, th_2_v, 154.0, 450.0),
-                # Constant coefficient matrices (body axes), stored as standard
-                # ROS Float64MultiArray messages and shown as labeled tables.
-                matrix_const_topic(
-                    "aero/Cd", "1",
-                    [[0.32, 0.01, 0.00], [0.01, 0.28, 0.02], [0.00, 0.02, 0.24]],
-                    0.0, T, row_labels=["x", "y", "z"], column_labels=["x", "y", "z"],
-                    frame="body",
-                ),
-                matrix_const_topic(
-                    "aero/Cm", "1",
-                    [[-0.05, 0.002, 0.0], [0.001, -0.04, 0.002], [0.0, 0.001, -0.03]],
-                    0.0, T, row_labels=["x", "y", "z"], column_labels=["x", "y", "z"],
-                    frame="body",
-                ),
-            ],
-        },
-        {
-            # No model or absolute track: the TF overlay reconstructs this
-            # avionics frame through its relative parent edge.
-            "id": "electronics_bay", "label": "Electronics bay", "parent": "vehicle",
-            "born": 0.0, "died": None, "model": None,
-            "topics": [
-                tf_topic(0.0, T),
-                scalar_topic("power/consumption", "W", t, 120 + 80 * np.sin(2 * np.pi * t / 90.0) + 40 * np.sin(2 * np.pi * t / 13.0), 0.0, T),
-                scalar_topic("datalink/throughput", "kbps", t, 800 + 600 * np.sin(2 * np.pi * t / 45.0), 0.0, T),
-                const_topic("fw/version", "", "1.4.2", 0.0, T, text=True),
-                # Six raw messages but only four browser samples: useful for
-                # comparing decimated timeline dots with the undecimated raw tab.
-                text_step_topic(
-                    "status",
-                    [0.0, round(t_maxq, 1), t_stag, t_fair, t_sep, 600.0],
-                    [
-                        "avionics boot complete; self-test passed",
-                        "max-Q telemetry nominal",
-                        "staging confirmed; booster link lost",
-                        "fairing separation confirmed",
-                        "SECO; satellite deployed; downlink nominal",
-                        "orbit checkout complete; all systems nominal",
-                    ],
-                    0.0, T, max_points=4,
-                ),
-            ],
-        },
-        {
-            # TF-only child of vehicle: no model, position, or absolute ephemeris.
-            # Its relative_state edge is appended from v2_topics below.
-            "id": "antenna", "label": "Antenna (TF-only)", "parent": "vehicle",
-            "born": 0.0, "died": None, "model": None,
-            "topics": [tf_topic(0.0, T)],
-        },
-        {
-            "id": "booster", "label": "Booster (stage 1, returns)", "parent": "vehicle",
-            "born": 0.0, "died": round(t_impact_b, 1),
-            "model": {"kind": "rocket", "body_length": 30.0, "body_radius": 2.5, "nose_length": 8.0, "engines": 9, "fins": True, "legs": True},
-            "topics": [
-                tf_topic(0.0, t_impact_b, att["booster"], t),
-                pos_topic(t, lat, b_lon, b_alt, 0.0, t_impact_b),
-                scalar_topic("speed", "m/s", t, b_spd, 0.0, t_impact_b),
-                scalar_topic("thrust", "kN", th_b_t, th_b_v, 0.0, 150.0),
-            ],
-        },
-        {
-            "id": "fairing_a", "label": "Fairing half A", "parent": "vehicle",
-            "born": 0.0, "died": round(t_impact_f, 1),
-            "model": {"kind": "fairing", "body_length": 6.0, "body_radius": 2.5, "nose_length": 0.0},
-            "topics": [
-                tf_topic(0.0, t_impact_f, att["fairing"], t),
-                pos_topic(t, f_lat_a, f_lon, f_alt, 0.0, t_impact_f),
-                scalar_topic("speed", "m/s", t, f_spd, 0.0, t_impact_f),
-            ],
-        },
-        {
-            "id": "fairing_b", "label": "Fairing half B", "parent": "vehicle",
-            "born": 0.0, "died": round(t_impact_f, 1),
-            "model": {"kind": "fairing", "body_length": 6.0, "body_radius": 2.5, "nose_length": 0.0},
-            "topics": [
-                tf_topic(0.0, t_impact_f, att["fairing"], t),
-                pos_topic(t, f_lat_b, f_lon, f_alt, 0.0, t_impact_f),
-                scalar_topic("speed", "m/s", t, f_spd, 0.0, t_impact_f),
-            ],
-        },
-        {
-            # kick stage: burns 460-520 attached to the vehicle, separates at
-            # SECO into its own (slightly lower) orbit and drifts behind
-            "id": "kick_stage", "label": "Kick stage (separates at SECO)", "parent": "vehicle",
-            "born": 460.0, "died": None,
-            "model": {"kind": "rocket", "body_length": 4.0, "body_radius": 1.2, "nose_length": 2.0, "engines": 1},
-            "topics": [
-                tf_topic(460.0, T, att_kick, t),
-                pos_topic(t, kick_lat, kick_lon, kick_alt, 460.0, T),
-                scalar_topic("thrust", "kN", th_k_t, th_k_v, 460.0, 520.0),
-                scalar_topic("speed", "m/s", t, kick_spd, 460.0, T),
-            ],
-        },
-        {
-            # payload: separates from the vehicle at SECO and coasts in orbit.
-            # born=0: the payload is physically onboard before SECO, so its NEW
-            # ephemeris/relative_state topics cover 0..T (vehicle trajectory +
-            # local offset before 520 s); the legacy topics below keep their
-            # original 520..T lifetimes and the separation event/kill at 520 s
-            # is unchanged.
-            "id": "satellite", "label": "Satellite (deployed at SECO)", "parent": "vehicle",
-            "born": 0.0, "died": None,
-            "model": {"kind": "satellite", "body_length": 2.0, "body_radius": 1.0, "panel_span": 6.0},
-            "topics": [
-                tf_topic(t_sep, T, att_sat, t_sat),  # fine 0.25 s step
-                {**pos_topic(t_sat, sat_lat_f, sat_lon_f, sat_alt_f, t_sep, T), "max_points": 24000},
-                scalar_topic("battery/voltage", "V", t, 28.0 + 0.5 * np.sin(2 * np.pi * t / 60.0), t_sep, T),
-                const_topic("name", "", "SAT-7", t_sep, T, text=True),   # constant: satellite name
-                const_topic("mass", "kg", 550.0, t_sep, T),            # constant: mass
-            ],
-        },
-        {
-            # drone ship waiting at the booster splashdown point (stationary)
-            "id": "boat", "label": "Drone ship (landing)", "parent": None,
-            "born": 0.0, "died": None,
-            "model": {"kind": "boat", "body_length": 45.0, "body_radius": 4.0, "deck_height": 7.0},
-            "topics": [
-                tf_topic(0.0, T),
-                pos_topic(t, np.full_like(t, boat_lat), np.full_like(t, boat_lon), np.zeros_like(t), 0.0, T),
-                # Nonzero varying station-keeping RPM remains a numeric channel
-                # (an all-zero series is heuristically classified as binary).
-                scalar_topic("shaft/rpm", "rpm", t, 80.0 + 15.0 * np.sin(2 * np.pi * t / 180.0), 0.0, T),
-            ],
-        },
-        {
-            # control center next to the launch pad (stationary on the ground)
-            "id": "control_center", "label": "Control center", "parent": None,
-            "born": 0.0, "died": None,
-            "model": {"kind": "building", "width": 40.0, "depth": 30.0, "height": 25.0, "antenna": 20.0},
-            "topics": [
-                tf_topic(0.0, T),
-                pos_topic(t, np.full_like(t, LAT0 + 0.01), np.full_like(t, LON0), np.full_like(t, 12.0), 0.0, T),
-                scalar_topic("power/consumption", "kW", t, 45.0 + 5.0 * np.sin(2 * np.pi * t / 120.0), 0.0, T),
-                const_topic("staff/count", "1", 42, 0.0, T),            # constant: staff on shift
-            ],
-        },
+    # ---- object inventory (order is part of the deterministic demo contract) ----
+    # (id, label, parent, position_kind, born, died)
+    object_specs = [
+        ("earth", "Earth", None, "ephemeris", 0.0, None),
+        ("vehicle", "Vehicle (stage 2)", None, "ephemeris", 0.0, None),
+        ("electronics_bay", "Electronics bay", "vehicle", "relative", 0.0, None),
+        ("antenna", "Antenna", "electronics_bay", "relative", 0.0, None),
+        ("booster", "Booster (stage 1)", "vehicle", "ephemeris", 0.0, round(t_impact_b, 1)),
+        ("fairing_a", "Fairing half A", "vehicle", "ephemeris", 0.0, round(t_impact_f, 1)),
+        ("fairing_b", "Fairing half B", "vehicle", "ephemeris", 0.0, round(t_impact_f, 1)),
+        ("kick_stage", "Kick stage", "vehicle", "ephemeris", 460.0, KICK_STAGE_DEACTIVATION),
+        ("satellite", "Satellite", "kick_stage", "ephemeris", 0.0, None),
+        ("boat", "Drone ship", None, "ephemeris", 0.0, None),
+        ("control_center", "Control center", None, "ephemeris", 0.0, None),
+        ("telecom_net", "Telecom network", None, None, 0.0, None),
+        ("electrical_grid", "Electrical grid", None, None, 0.0, None),
     ]
 
-    # Append schema-v2 topics after each part's legacy topics so the absolute
-    # and relative trajectory entries remain easy to distinguish in the catalog.
-    for p in parts:
-        p["topics"].extend(v2_topics.get(p["id"], ()))
-
-    return {
-        "schema_version": "2.0-bag",
-        "name": "invented-ascent-multipart",
-        "epoch": EPOCH,
-        "duration_s": T,
-        "events": events,
-        "segments": segments,
-        "parts": parts,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Schema 3.0 emission
-# ---------------------------------------------------------------------------
-
-SNAPSHOT_DT = 1.0
-TF_EDGE_IDS = ("booster", "fairing_a", "fairing_b", "kick_stage", "satellite")
-RETAIN_ABSOLUTE_EPHEMERIS_TOPICS = True
-
-# The legacy scenario leaves the kick stage alive through the end of the
-# recording (died=None).  The schema-3 demo brief asks for a post-SECO
-# deactivation but refers to a non-existent legacy death time.  Retire it at
-# the recording boundary rather than inventing a new mid-mission event; this
-# is the one deliberate lifetime adaptation in the conversion.
-KICK_STAGE_DEACTIVATION = T
-
-
-def _flat_topic(topic: dict, path: str, name: str | None = None) -> dict:
-    """Add the schema-3 path and normalize all TopicInfo fields.
-
-    The series object is intentionally not copied or rounded here: mapped
-    legacy topics therefore retain their original samples byte-for-value.
-    Display names follow the new path unless a caller supplies one explicitly.
-    """
-    return {
-        "path": path,
-        "name": path.rsplit("/", 1)[-1] if name is None else name,
-        "type": topic["type"],
-        "units": topic.get("units", ""),
-        "frame": topic.get("frame", ""),
-        "t_start": float(topic["t_start"]),
-        "t_end": float(topic["t_end"]),
-        "const": bool(topic.get("const", False)),
-        "interp": topic.get("interp", ""),
-        "max_points": int(topic.get("max_points", 0)),
-        "series": topic["series"],
-    }
-
-
-def _legacy_topic_path(part_id: str, topic: dict) -> str | None:
-    """Map one legacy /mviz/<part>/<name> topic to its new own-namespace path.
-
-    None means that the topic is intentionally represented by object snapshots
-    instead of a standalone data stream.  NavSatFix is always dropped.  The
-    absolute ephemeris streams are retained under /ephemeris so that the
-    instruction to preserve every other legacy series remains literal.
-    """
-    name = topic["name"]
-    kind = topic["type"]
-    if kind == "position_lla" or name == "position":
-        return None
-    if kind == "ephemeris" or name == "ephemeris":
-        return f"/ephemeris/{part_id}" if RETAIN_ABSOLUTE_EPHEMERIS_TOPICS else None
-    if kind == "relative_state" or name == "relative_state":
-        # Bay and antenna get intrinsic RELATIVE snapshots and hence a virtual
-        # relative_state topic from the reader.  The other edges remain real
-        # data topics so the TF graph retains its original high-rate series.
-        return f"/tf/{part_id}" if part_id in TF_EDGE_IDS else None
-    if kind == "quaternion" or name == "TF":
-        return f"/attitude/{part_id}"
-    if part_id == "earth":
-        # Legacy earth names already have the desired environment suffix.
-        return f"/environment/{name}"
-    if name == "stage2/thrust":
-        return f"/propulsion/{part_id}/thrust"
-    if name == "thrust":
-        return f"/propulsion/{part_id}/thrust"
-    if name == "datalink/throughput":
-        return f"/telecom/{part_id}/datalink_throughput"
-    if name == "power/consumption":
-        return f"/electrical/{part_id}/power_consumption"
-    if name == "battery/voltage":
-        # Keep the satellite's original payload channel separate from the new
-        # shared electrical bus voltage channel added below.
-        return f"/payload/{part_id}/battery_voltage"
-    if name == "shaft/rpm":
-        return f"/status/{part_id}/shaft_rpm"
-    if name == "staff/count":
-        return f"/status/{part_id}/staff_count"
-    if name == "fw/version":
-        return f"/status/{part_id}/fw_version"
-    if name in ("alt", "speed"):
-        return f"/status/{part_id}/{name}"
-    if name in ("name", "mass", "status"):
-        return f"/status/{part_id}/{name}"
-    if name.startswith("aero/"):
-        return f"/aero/{part_id}/{name.split('/', 1)[1]}"
-    raise ValueError(f"no schema-3 path mapping for legacy topic {part_id}/{name}")
-
-
-def _marker(kind: str, scale, color) -> dict:
-    """Create an RViz primitive marker using metres and RGBA floats."""
-    return {
-        "type": kind,
-        "scale": [float(v) for v in scale],
-        "color": [float(v) for v in color],
-    }
-
-
-def _object_geometry(object_id: str, legacy_part: dict) -> dict | None:
-    """Translate the old model dimensions to schema-3 marker geometry.
-
-    RViz cylinder scale.x/y are diameters and scale.z is the length.  Cube
-    scales are full side lengths.  Colors are deterministic demo choices; the
-    vehicle explicitly retains a light-gray body.
-    """
-    model = legacy_part.get("model") or {}
-    if object_id == "earth":
-        return None
-    if object_id == "vehicle":
-        r = float(model.get("body_radius", 2.5))
-        length = float(model.get("body_length", 20.0))
-        return _marker("cylinder", (2 * r, 2 * r, length), (0.75, 0.75, 0.75, 1.0))
-    if object_id == "electronics_bay":
-        return _marker("cube", (1.2, 1.2, 0.8), (0.20, 0.55, 0.90, 1.0))
-    if object_id == "antenna":
-        return _marker("cylinder", (0.20, 0.20, 3.0), (0.95, 0.65, 0.15, 1.0))
-    if object_id == "booster":
-        r = float(model.get("body_radius", 2.5))
-        length = float(model.get("body_length", 30.0))
-        return _marker("cylinder", (2 * r, 2 * r, length), (0.80, 0.35, 0.20, 1.0))
-    if object_id in ("fairing_a", "fairing_b"):
-        r = float(model.get("body_radius", 2.5))
-        length = float(model.get("body_length", 6.0))
-        color = (0.85, 0.85, 0.90, 1.0) if object_id == "fairing_a" else (0.65, 0.70, 0.80, 1.0)
-        return _marker("cylinder", (2 * r, 2 * r, length), color)
-    if object_id == "kick_stage":
-        r = float(model.get("body_radius", 1.2))
-        length = float(model.get("body_length", 4.0))
-        return _marker("cylinder", (2 * r, 2 * r, length), (0.55, 0.80, 0.45, 1.0))
-    if object_id == "satellite":
-        return _marker("cube", (2.0, 2.0, 2.0), (0.95, 0.80, 0.20, 1.0))
-    if object_id == "boat":
-        return _marker("cube", (8.0, 45.0, 7.0), (0.20, 0.45, 0.75, 1.0))
-    if object_id == "control_center":
-        return _marker("cube", (40.0, 30.0, 25.0), (0.55, 0.55, 0.60, 1.0))
-    return None
-
-
-def _snapshot_times(born: float, died: float | None, object_id: str) -> list[tuple[float, int]]:
-    """Return chronological (time, state) pairs for one object's snapshots.
-
-    A deactivated object gets a final full snapshot at its exact death time;
-    regular samples strictly precede it, avoiding duplicate virtual-position
-    timestamps.  Earth retains the old single-sample ephemeris semantics.
-    """
-    if object_id == "earth":
-        return [(0.0, 0)]
-    if died is None:
-        ts = np.arange(float(born), T + SNAPSHOT_DT * 0.5, SNAPSHOT_DT, dtype=float)
-        ts = ts[ts <= T + 1e-9]
-        if not len(ts) or ts[-1] < T - 1e-9:
-            ts = np.append(ts, T)
-        return [(round(float(t), 6), 0) for t in ts]
-    ts = np.arange(float(born), float(died), SNAPSHOT_DT, dtype=float)
-    ts = ts[ts < float(died) - 1e-9]
-    samples = [(round(float(t), 6), 0) for t in ts]
-    samples.append((round(float(died), 6), 1))
-    return samples
-
-
-def _source_series(topic: dict, key: str, width: int) -> tuple[np.ndarray, np.ndarray]:
-    series = topic["series"]
-    t = np.asarray(series["t"], dtype=float)
-    values = np.asarray(series[key], dtype=float).reshape(len(t), width)
-    return t, values
-
-
-def _interpolate_source(source_t: np.ndarray, values: np.ndarray, query_t: np.ndarray) -> np.ndarray:
-    """Interpolate each column, broadcasting a single-source-sample series."""
-    query_t = np.asarray(query_t, dtype=float)
-    if len(source_t) == 1:
-        return np.repeat(values[:1], len(query_t), axis=0)
-    return np.column_stack([np.interp(query_t, source_t, values[:, j]) for j in range(values.shape[1])])
-
-
-def _rounded_vector(values) -> list[float]:
-    return [round(float(v), 6) for v in values]
-
-
-def _ephemeris_snapshot_position(object_id: str, source: dict, query_t: np.ndarray) -> list[dict]:
-    source_t, position = _source_series(source, "position", 3)
-    _, velocity = _source_series(source, "velocity", 3)
-    _, acceleration = _source_series(source, "acceleration", 3)
-    p = _interpolate_source(source_t, position, query_t)
-    v = _interpolate_source(source_t, velocity, query_t)
-    a = _interpolate_source(source_t, acceleration, query_t)
-    # Absolute attitude travels with the ephemeris source (EphemerisSample.
-    # orientation, body frame in ECEF); interpolate + renormalize like the
-    # relative snapshot path does for its orientation.
-    q = None
-    if "orientation" in source["series"]:
-        source_tq, orientation = _source_series(source, "orientation", 4)
-        q = qnormalize_vec(_interpolate_source(source_tq, orientation, query_t))
-    out = []
-    for i in range(len(query_t)):
-        d = {
-            "type": "ephemeris",
-            "position": _rounded_vector(p[i]),
-            "velocity": _rounded_vector(v[i]),
-            "acceleration": _rounded_vector(a[i]),
-            "frame": 1,  # FRAME_ECEF
-            "time_system": 0,  # TIME_UTC
-            "center_body": "EARTH",
-            "frame_id": "ecef",
-            "object_id": object_id,
-            "propagator": EPHEMERIS_PROPAGATOR,
-        }
-        if q is not None:
-            d["orientation"] = [round(float(x), 9) for x in q[i]]
-        out.append(d)
-    return out
-
-
-def _relative_snapshot_position(object_id: str, source: dict, query_t: np.ndarray) -> list[dict]:
-    source_t, position = _source_series(source, "position", 3)
-    _, velocity = _source_series(source, "velocity", 3)
-    _, orientation = _source_series(source, "orientation", 4)
-    p = _interpolate_source(source_t, position, query_t)
-    v = _interpolate_source(source_t, velocity, query_t)
-    q = _interpolate_source(source_t, orientation, query_t)
-    q = qnormalize_vec(q)
-    return [
-        {
-            "type": "relative",
-            "reference_id": "vehicle",
-            "target_id": object_id,
-            "frame_type": 1,  # FRAME_BODY
-            "frame_id": "vehicle_body",
-            "position": _rounded_vector(p[i]),
-            "velocity": _rounded_vector(v[i]),
-            "orientation": _rounded_vector(q[i]),
-        }
-        for i in range(len(query_t))
-    ]
-
-
-def _new_scalar_topic(path: str, name: str, units: str, t: np.ndarray, values: np.ndarray) -> dict:
-    topic = scalar_topic(name, units, t, values, 0.0, T)
-    return _flat_topic(topic, path, name)
-
-
-def build_demo_recording() -> dict:
-    """Build the deterministic schema-3 recording dict from the legacy source."""
-    legacy = _build_legacy_demo_recording()
-    legacy_parts = {part["id"]: part for part in legacy["parts"]}
+    # ---- emission: flat topics in catalog order, connected as created ----
     topics: list[dict] = []
-    connections: dict[str, list[str]] = {part_id: [] for part_id in legacy_parts}
-    connections.update({"telecom_net": [], "electrical_grid": []})
+    connections: dict[str, list[str]] = {spec[0]: [] for spec in object_specs}
 
     def connect(object_id: str, path: str) -> None:
         if path not in connections[object_id]:
             connections[object_id].append(path)
 
-    # Map every legacy series except the explicitly replaced position streams.
-    for part in legacy["parts"]:
-        part_id = part["id"]
-        for topic in part["topics"]:
-            path = _legacy_topic_path(part_id, topic)
-            if path is None:
-                continue
-            topics.append(_flat_topic(topic, path))
-            connect(part_id, path)
-
-    # The checked-in legacy demo has no shared/network channels with these
-    # names.  Add deterministic, plausible series for the required schema-3
-    # demonstrations instead of silently omitting the requested connections.
-    grid = np.arange(0.0, T + SNAPSHOT_DT * 0.5, SNAPSHOT_DT, dtype=float)
-    grid = grid[grid <= T + 1e-9]
-    new_topics = [
-        (
-            _new_scalar_topic(
-                "/telecom/link_quality", "link_quality", "1", grid,
-                np.clip(0.97 + 0.02 * np.sin(2 * np.pi * grid / 120.0)
-                        + 0.01 * np.cos(2 * np.pi * grid / 37.0), 0.0, 1.0),
-            ),
-            ("vehicle", "boat", "control_center", "satellite", "telecom_net"),
-        ),
-        (
-            _new_scalar_topic(
-                "/electrical/battery_voltage", "battery_voltage", "V", grid,
-                28.0 + 0.5 * np.sin(2 * np.pi * grid / 60.0),
-            ),
-            ("vehicle", "electronics_bay", "electrical_grid"),
-        ),
-        (
-            _new_scalar_topic(
-                "/telecom/vehicle/datalink_throughput", "datalink_throughput", "kbps", grid,
-                900.0 + 300.0 * np.sin(2 * np.pi * grid / 45.0)
-                + 100.0 * np.sin(2 * np.pi * grid / 17.0),
-            ),
-            ("vehicle", "telecom_net"),
-        ),
-        (
-            _new_scalar_topic(
-                "/telecom/boat/datalink_throughput", "datalink_throughput", "kbps", grid,
-                250.0 + 100.0 * np.sin(2 * np.pi * grid / 80.0),
-            ),
-            ("boat", "telecom_net"),
-        ),
-        (
-            _new_scalar_topic(
-                "/telecom/control_center/datalink_throughput", "datalink_throughput", "kbps", grid,
-                400.0 + 150.0 * np.sin(2 * np.pi * grid / 120.0),
-            ),
-            ("control_center",),
-        ),
-        (
-            _new_scalar_topic(
-                "/electrical/vehicle/power_consumption", "power_consumption", "W", grid,
-                300.0 + 100.0 * np.sin(2 * np.pi * grid / 90.0)
-                + 50.0 * np.sin(2 * np.pi * grid / 13.0),
-            ),
-            ("vehicle", "electrical_grid"),
-        ),
-    ]
-    for topic, object_ids in new_topics:
+    def emit(topic: dict, *object_ids: str) -> None:
         topics.append(topic)
         for object_id in object_ids:
             connect(object_id, topic["path"])
 
-    # The bay's original power channel is also part of the abstract grid view.
+    # earth: attitude anchor + global environment channels + ephemeris
+    emit(attitude_topic("/attitude/earth", 0.0, T), "earth")
+    emit(scalar_topic("/environment/rotation/angle_deg", "deg", t, 2.5 * t / T, 0.0, T), "earth")
+    emit(scalar_topic("/environment/sun/elevation_deg", "deg", t, elev, 0.0, T), "earth")
+    emit(scalar_topic("/environment/sun/azimuth_deg", "deg", t, azim, 0.0, T), "earth")
+    emit(step_topic("/environment/sun/illumination", "1", t, illum, 0.0, T), "earth")
+    emit(scalar_topic("/environment/wind/speed", "m/s", t, wind_speed, 0.0, T), "earth")
+    emit(scalar_topic("/environment/wind/dir", "deg", t, wind_dir, 0.0, T), "earth")
+    emit(scalar_topic("/environment/atmosphere/humidity", "1", t, humidity, 0.0, T), "earth")
+    emit(scalar_topic("/environment/atmosphere/pressure", "Pa", t, pressure, 0.0, T), "earth")
+    emit(scalar_topic("/environment/atmosphere/temperature", "K", t, temperature, 0.0, T), "earth")
+    emit(eph_earth, "earth")
+
+    # vehicle
+    emit(attitude_topic("/attitude/vehicle", 0.0, T, att["vehicle"], t), "vehicle")
+    emit(scalar_topic("/status/vehicle/alt", "m", t, alt, 0.0, T), "vehicle")
+    emit(scalar_topic("/status/vehicle/speed", "m/s", t, spd, 0.0, T), "vehicle")
+    emit(scalar_topic("/propulsion/vehicle/thrust", "kN", th_2_t, th_2_v, 154.0, 450.0), "vehicle")
+    # Constant coefficient matrices (body axes), stored as standard
+    # Float64MultiArray messages and shown as labeled tables.
+    emit(matrix_const_topic(
+        "/aero/vehicle/Cd", "1",
+        [[0.32, 0.01, 0.00], [0.01, 0.28, 0.02], [0.00, 0.02, 0.24]],
+        0.0, T, row_labels=["x", "y", "z"], column_labels=["x", "y", "z"],
+        frame="body"), "vehicle")
+    emit(matrix_const_topic(
+        "/aero/vehicle/Cm", "1",
+        [[-0.05, 0.002, 0.0], [0.001, -0.04, 0.002], [0.0, 0.001, -0.03]],
+        0.0, T, row_labels=["x", "y", "z"], column_labels=["x", "y", "z"],
+        frame="body"), "vehicle")
+    emit(eph_vehicle, "vehicle")
+
+    # electronics bay
+    emit(attitude_topic("/attitude/electronics_bay", 0.0, T), "electronics_bay")
+    emit(scalar_topic("/electrical/electronics_bay/power_consumption", "W", t,
+                      120 + 80 * np.sin(2 * np.pi * t / 90.0) + 40 * np.sin(2 * np.pi * t / 13.0),
+                      0.0, T), "electronics_bay")
+    emit(scalar_topic("/telecom/electronics_bay/datalink_throughput", "kbps", t,
+                      800 + 600 * np.sin(2 * np.pi * t / 45.0), 0.0, T), "electronics_bay")
+    emit(const_topic("/status/electronics_bay/fw_version", "", "1.4.2", 0.0, T, text=True),
+         "electronics_bay")
+    # Six raw messages but only four browser samples: useful for
+    # comparing decimated timeline dots with the undecimated raw tab.
+    emit(text_step_topic(
+        "/status/electronics_bay/status",
+        [0.0, round(t_maxq, 1), t_stag, t_fair, t_sep, 600.0],
+        [
+            "avionics boot complete; self-test passed",
+            "max-Q telemetry nominal",
+            "staging confirmed; booster link lost",
+            "fairing separation confirmed",
+            "SECO; satellite deployed; downlink nominal",
+            "orbit checkout complete; all systems nominal",
+        ],
+        0.0, T, max_points=4), "electronics_bay")
+
+    # antenna
+    emit(attitude_topic("/attitude/antenna", 0.0, T), "antenna")
+
+    # booster
+    emit(attitude_topic("/attitude/booster", 0.0, t_impact_b, att["booster"], t), "booster")
+    emit(scalar_topic("/status/booster/speed", "m/s", t, b_spd, 0.0, t_impact_b), "booster")
+    emit(scalar_topic("/propulsion/booster/thrust", "kN", th_b_t, th_b_v, 0.0, 150.0), "booster")
+    emit(eph_b, "booster")
+    emit(rel_b, "booster")
+
+    # fairing halves
+    emit(attitude_topic("/attitude/fairing_a", 0.0, t_impact_f, att["fairing"], t), "fairing_a")
+    emit(scalar_topic("/status/fairing_a/speed", "m/s", t, f_spd, 0.0, t_impact_f), "fairing_a")
+    emit(eph_fa, "fairing_a")
+    emit(rel_fa, "fairing_a")
+    emit(attitude_topic("/attitude/fairing_b", 0.0, t_impact_f, att["fairing"], t), "fairing_b")
+    emit(scalar_topic("/status/fairing_b/speed", "m/s", t, f_spd, 0.0, t_impact_f), "fairing_b")
+    emit(eph_fb, "fairing_b")
+    emit(rel_fb, "fairing_b")
+
+    # kick stage: burns 460-520 attached to the vehicle, separates at SECO
+    # into its own (slightly lower) orbit and drifts behind
+    emit(attitude_topic("/attitude/kick_stage", 460.0, T, att_kick, t), "kick_stage")
+    emit(scalar_topic("/propulsion/kick_stage/thrust", "kN", th_k_t, th_k_v, 460.0, 520.0), "kick_stage")
+    emit(scalar_topic("/status/kick_stage/speed", "m/s", t, kick_spd, 460.0, T), "kick_stage")
+    emit(eph_k, "kick_stage")
+    emit(rel_k, "kick_stage")
+
+    # satellite: separates from the vehicle at SECO and coasts in orbit
+    emit(attitude_topic("/attitude/satellite", t_sep, T, att_sat, t_sat), "satellite")
+    emit(scalar_topic("/payload/satellite/battery_voltage", "V", t,
+                      28.0 + 0.5 * np.sin(2 * np.pi * t / 60.0), t_sep, T), "satellite")
+    emit(const_topic("/status/satellite/name", "", "SAT-7", t_sep, T, text=True), "satellite")
+    emit(const_topic("/status/satellite/mass", "kg", 550.0, t_sep, T), "satellite")
+    emit(eph_s, "satellite")
+    emit(rel_s, "satellite")
+
+    # boat: drone ship waiting at the booster splashdown point (stationary).
+    # Nonzero varying station-keeping RPM remains a numeric channel
+    # (an all-zero series is heuristically classified as binary).
+    emit(attitude_topic("/attitude/boat", 0.0, T), "boat")
+    emit(scalar_topic("/status/boat/shaft_rpm", "rpm", t,
+                      80.0 + 15.0 * np.sin(2 * np.pi * t / 180.0), 0.0, T), "boat")
+    emit(eph_boat, "boat")
+
+    # control center next to the launch pad (stationary on the ground)
+    emit(attitude_topic("/attitude/control_center", 0.0, T), "control_center")
+    emit(scalar_topic("/electrical/control_center/power_consumption", "kW", t,
+                      45.0 + 5.0 * np.sin(2 * np.pi * t / 120.0), 0.0, T), "control_center")
+    emit(const_topic("/status/control_center/staff_count", "1", 42, 0.0, T), "control_center")
+    emit(eph_cc, "control_center")
+
+    # Shared/network channels: one physical topic connected to several objects.
+    grid = np.arange(0.0, T + SNAPSHOT_DT * 0.5, SNAPSHOT_DT, dtype=float)
+    grid = grid[grid <= T + 1e-9]
+    emit(scalar_topic("/telecom/link_quality", "1", grid,
+                      np.clip(0.97 + 0.02 * np.sin(2 * np.pi * grid / 120.0)
+                              + 0.01 * np.cos(2 * np.pi * grid / 37.0), 0.0, 1.0),
+                      0.0, T),
+         "vehicle", "boat", "control_center", "satellite", "telecom_net")
+    emit(scalar_topic("/electrical/battery_voltage", "V", grid,
+                      28.0 + 0.5 * np.sin(2 * np.pi * grid / 60.0), 0.0, T),
+         "vehicle", "electronics_bay", "electrical_grid")
+    emit(scalar_topic("/telecom/vehicle/datalink_throughput", "kbps", grid,
+                      900.0 + 300.0 * np.sin(2 * np.pi * grid / 45.0)
+                      + 100.0 * np.sin(2 * np.pi * grid / 17.0), 0.0, T),
+         "vehicle", "telecom_net")
+    emit(scalar_topic("/telecom/boat/datalink_throughput", "kbps", grid,
+                      250.0 + 100.0 * np.sin(2 * np.pi * grid / 80.0), 0.0, T),
+         "boat", "telecom_net")
+    emit(scalar_topic("/telecom/control_center/datalink_throughput", "kbps", grid,
+                      400.0 + 150.0 * np.sin(2 * np.pi * grid / 120.0), 0.0, T),
+         "control_center")
+    emit(scalar_topic("/electrical/vehicle/power_consumption", "W", grid,
+                      300.0 + 100.0 * np.sin(2 * np.pi * grid / 90.0)
+                      + 50.0 * np.sin(2 * np.pi * grid / 13.0), 0.0, T),
+         "vehicle", "electrical_grid")
+
+    # The bay's power channel is also part of the abstract grid view.
     connect("electrical_grid", "/electrical/electronics_bay/power_consumption")
 
-    # The old antenna had only TF/relative_state.  Add the status channel that
-    # the object-based demo brief explicitly requires.
-    antenna_status = _flat_topic(
-        const_topic("status", "", "nominal", 0.0, T, text=True),
-        "/status/antenna/status", "status",
-    )
-    topics.append(antenna_status)
-    connect("antenna", antenna_status["path"])
+    # The antenna status channel joins at fairing-separation (see below).
+    emit(const_topic("/status/antenna/status", "", "nominal", 0.0, T, text=True), "antenna")
 
     # --- Time-varying subscriptions --------------------------------------
     # Every change of an object's topic list during the recording is recorded
     # as a new full-list TopicList message on /mviz/objects/<id>/topics at the
     # change timestamp. The active list at time t is the latest record at or
     # before t; before an object's first record it has no subscriptions.
-    event_t = {ev["name"]: float(ev["t"]) for ev in legacy["events"]}
+    event_t = {ev["name"]: float(ev["t"]) for ev in events}
     # (object_id, event name, action, paths): "connect" adds paths to the
     # active list, "disconnect" removes them (paths=None empties the list).
     subscription_changes = [
@@ -1448,24 +1227,9 @@ def build_demo_recording() -> dict:
 
     connection_series = {oid: _subscription_series(oid) for oid in connections}
 
-    # Object order is part of the deterministic demo contract.
-    object_specs = [
-        ("earth", "Earth", None, "ephemeris"),
-        ("vehicle", "Vehicle (stage 2)", None, "ephemeris"),
-        ("electronics_bay", "Electronics bay", "vehicle", "relative"),
-        ("antenna", "Antenna", "electronics_bay", "relative"),
-        ("booster", "Booster (stage 1)", "vehicle", "ephemeris"),
-        ("fairing_a", "Fairing half A", "vehicle", "ephemeris"),
-        ("fairing_b", "Fairing half B", "vehicle", "ephemeris"),
-        ("kick_stage", "Kick stage", "vehicle", "ephemeris"),
-        ("satellite", "Satellite", "kick_stage", "ephemeris"),
-        ("boat", "Drone ship", None, "ephemeris"),
-        ("control_center", "Control center", None, "ephemeris"),
-        ("telecom_net", "Telecom network", None, None),
-        ("electrical_grid", "Electrical grid", None, None),
-    ]
+    # ---- objects: snapshots sampled from the position sources ----
     objects = []
-    for object_id, label, parent, position_kind in object_specs:
+    for object_id, label, parent, position_kind, born, died in object_specs:
         if position_kind is None:
             # Abstract objects still need snapshots for the reader to discover
             # them; POSITION_NONE makes the reader mark them abstract.
@@ -1480,21 +1244,14 @@ def build_demo_recording() -> dict:
             })
             continue
 
-        part = legacy_parts[object_id]
-        born = float(part.get("born", 0.0))
-        died = part.get("died")
-        if object_id == "kick_stage" and died is None:
-            died = KICK_STAGE_DEACTIVATION
-        died = float(died) if died is not None else None
         timed_samples = _snapshot_times(born, died, object_id)
         query_t = np.asarray([t for t, _state in timed_samples], dtype=float)
-        source_kind = "relative_state" if position_kind == "relative" else position_kind
-        source = next(topic for topic in part["topics"] if topic["type"] == source_kind)
+        series = position_sources[object_id]
         if position_kind == "ephemeris":
-            positions = _ephemeris_snapshot_position(object_id, source, query_t)
+            positions = _ephemeris_snapshot_position(object_id, series, query_t)
         else:
-            positions = _relative_snapshot_position(object_id, source, query_t)
-        geometry = _object_geometry(object_id, part)
+            positions = _relative_snapshot_position(object_id, series, query_t)
+        geometry = GEOMETRY.get(object_id)
         samples = []
         for i, ((t, state), position) in enumerate(zip(timed_samples, positions)):
             sample = {"t": t, "state": state, "position": position}
@@ -1510,16 +1267,14 @@ def build_demo_recording() -> dict:
 
     return {
         "schema_version": "3.0-bag",
-        "name": legacy["name"],
-        "epoch": legacy["epoch"],
-        "duration_s": legacy["duration_s"],
-        "events": legacy["events"],
-        "segments": legacy["segments"],
+        "name": "invented-ascent-multipart",
+        "epoch": EPOCH,
+        "duration_s": T,
+        "events": events,
+        "segments": segments,
         "topics": topics,
         "objects": objects,
     }
-
-
 def validate_demo_recording(rec: dict) -> None:
     """Fail before publication if the schema-3 demo violates its contracts."""
     def require(condition, message):
@@ -1698,7 +1453,7 @@ def validate_demo_recording(rec: dict) -> None:
         require(not connected(object_id, f"/tf/{object_id}"),
                 f"{object_id} must use intrinsic relative position")
 
-    # Exact legacy special cases, now at their new paths.
+    # Exact demo special cases.
     illumination = topics["/environment/sun/illumination"]
     require(illumination["interp"] == "step" and
             illumination["series"]["t"] == [0.0, 3667.5] and
@@ -1720,8 +1475,8 @@ def validate_demo_recording(rec: dict) -> None:
             require(np.allclose(sample["position"]["position"], offset, atol=2e-6, rtol=0),
                     f"{object_id} fixed offset changed")
 
-    # Deactivation snapshots are exact and final.  The kick-stage boundary is
-    # the documented adaptation for its missing legacy died value.
+    # Deactivation snapshots are exact and final; the kick stage deactivates
+    # at the recording boundary.
     for object_id in ("booster", "fairing_a", "fairing_b", "kick_stage"):
         require(objects[object_id]["samples"][-1]["state"] == 1,
                 f"{object_id} missing deactivation")
@@ -1757,3 +1512,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
