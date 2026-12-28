@@ -17,7 +17,8 @@ MissionViz-Generator/
 │   ├── rules.py                 #   rule checks policed before writing
 │   ├── orchestrator.py          #   validates rules, then calls the translator
 │   ├── reader.py                #   the reverse direction: read a .bag back
-│   │                            #     (read_bag, Recording.from_bag)
+│   │                            #     (read_bag, Recording.from_bag) + BagReader,
+│   │                            #     the lazy serving reader the app backend uses
 │   └── translator/              #   the rosbag-writing code (ALL of it)
 │       ├── rosbag.py            #     append-style .bag builder + writer-side
 │       │                        #       helpers (build_msg, matrix_fields, cdr/ros1)

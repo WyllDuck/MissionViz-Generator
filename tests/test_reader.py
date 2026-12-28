@@ -186,7 +186,7 @@ def test_guard_no_meta_topic(tmp_path):
     bag = tmp_path / "plain.bag"
     with Rosbag(bag, epoch="2026-01-01T00:00:00Z") as b:
         b.append_series("/some/topic", "std_msgs/Float64", t=[0.0, 1.0], v=[1.0, 2.0])
-    with pytest.raises(ValueError, match="not a MissionViz recording"):
+    with pytest.raises(ValueError, match="not a MissionViz bag"):
         read_bag(bag)
 
 

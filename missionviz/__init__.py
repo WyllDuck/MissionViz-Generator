@@ -25,7 +25,9 @@ Layout:
 - `translator/`    — the rosbag-writing code (Translator base, Ros1BagTranslator,
                      the Rosbag builder and write_bag dict writer)
 - `reader.py`      — the reverse direction: read_bag() parses a .bag back into
-                     a recording dict; Recording.from_bag() builds model objects
+                     a recording dict; Recording.from_bag() builds model objects;
+                     BagReader is the shared lazy serving reader (the instance
+                     the MissionViz backend serves the frontend from)
 
 The message definitions these build on live in the missionviz_msgs package.
 """
@@ -46,7 +48,7 @@ from .rules import (Rule, Violation, ReservedNamespaceRule, PositionRule,
                     LifecycleRule)
 from .orchestrator import Orchestrator, MissionVizOrchestrator, RuleViolationError
 from .translator import Translator, Ros1BagTranslator, Rosbag, write_bag
-from .reader import read_bag
+from .reader import read_bag, BagReader
 
 __all__ = [
     # data model
@@ -60,7 +62,7 @@ __all__ = [
     "ConnectionRule", "GeometryRule", "StateRule", "LifecycleRule",
     "Orchestrator", "MissionVizOrchestrator", "RuleViolationError",
     # translator (write) + reader (read back)
-    "Translator", "Ros1BagTranslator", "Rosbag", "write_bag", "read_bag",
+    "Translator", "Ros1BagTranslator", "Rosbag", "write_bag", "read_bag", "BagReader",
     # schema constants (convenience re-exports from missionviz_msgs)
     "STATE_ACTIVE", "STATE_DEACTIVATED",
     "POSITION_NONE", "POSITION_EPHEMERIS", "POSITION_RELATIVE",

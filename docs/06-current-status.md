@@ -31,6 +31,10 @@ flowchart TB
   ephemeris/relative topic) so views consume object position like any topic —
   derived on read, never stored; see [Objects](02-objects.md) for the full
   mechanism and how it differs from a real `/ephemeris/...` data topic.
+- **Shared reader**: the app backend reads bags through
+  `missionviz.reader.BagReader` (this repository) — the lazy serving reader
+  instance; `read_bag()` / `Recording.from_bag()` are the import API (see
+  [Generating with the module](07-generating-with-the-module.md)).
 - **Error policy**: user errors found in the bag are **reported as plain-text
   lines, never corrected** — the offending information is ignored. Reported
   kinds include: unknown parents, parent cycles, connections to undeclared

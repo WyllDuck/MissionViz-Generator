@@ -129,6 +129,16 @@ What read-back normalizes (bag content is unaffected):
 | object order | the bag's connection-record order — the order the recording was written in |
 | object label/parent | object-level values from the first snapshot; a sample carries its own only when it differs |
 
+### BagReader — the serving reader
+
+The same `reader.py` module also provides **`BagReader`**, the shared *lazy*
+reader the MissionViz app's backend loads a bag into and serves the frontend
+from: catalog, objects and connections eagerly, topic series windows
+(`read_window`) and raw message text (`read_topic_text` /
+`read_topic_message`) on demand. Use `read_bag()` / `Recording.from_bag()`
+for import-and-edit workflows; use `BagReader` when building a server over a
+recording.
+
 ## Where to go next
 
 - [Anatomy of a recording](01-anatomy-of-a-recording.md) — what ends up inside the file
