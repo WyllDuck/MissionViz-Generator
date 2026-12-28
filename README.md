@@ -16,6 +16,8 @@ MissionViz-Generator/
 │   ├── model.py                 #   data classes (Recording, MissionObject, ...)
 │   ├── rules.py                 #   rule checks policed before writing
 │   ├── orchestrator.py          #   validates rules, then calls the translator
+│   ├── reader.py                #   the reverse direction: read a .bag back
+│   │                            #     (read_bag, Recording.from_bag)
 │   └── translator/              #   the rosbag-writing code (ALL of it)
 │       ├── rosbag.py            #     append-style .bag builder + writer-side
 │       │                        #       helpers (build_msg, matrix_fields, cdr/ros1)
@@ -43,7 +45,7 @@ flowchart LR
     subgraph repo["This repository"]
         direction TB
         defs["missionviz_msgs<br/>message definitions<br/>(the format)"]
-        gen["missionviz<br/>model → rules → orchestrator<br/>→ translator"]
+        gen["missionviz<br/>model → rules → orchestrator<br/>→ translator (write)<br/>reader (read back)"]
         cases["cases/launch<br/>example recordings"]
     end
     bag[(".bag recording file")]
@@ -51,7 +53,8 @@ flowchart LR
 
     defs -->|"defines the messages"| gen
     defs -->|"defines the messages"| app
-    gen -->|"writes"| bag
+    gen -->|"writes: generate()"| bag
+    bag -->|"reads back: read_bag() /<br/>Recording.from_bag()"| gen
     cases -->|"ships"| bag
     bag -->|"reads"| app
 ```

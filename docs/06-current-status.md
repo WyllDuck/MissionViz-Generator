@@ -53,16 +53,23 @@ flowchart LR
     rules["2 · Orchestrator polices the rules<br/>(reserved namespace, positions,<br/>trees, connections, geometry, state, time)"]
     fail["✗ RuleViolationError<br/>one report, all violations<br/>nothing written"]
     tr["3 · Translator writes the .bag<br/>(Rosbag builder / write_bag)<br/>atomic: temp file + rename"]
+    bag[("`.bag` file")]
     app["4 · App picks it up<br/>⟳ reload / watch auto-refresh"]
+    back["↺ Import: read_bag() /<br/>Recording.from_bag()<br/>read → treat → re-generate"]
 
     data --> rules
     rules -->|"violations"| fail
     rules -->|"clean"| tr
-    tr --> app
+    tr --> bag
+    bag --> app
+    bag -->|"read back"| back
+    back -->|"generate() again<br/>(byte-identical round-trip)"| tr
 ```
 
 - The **`missionviz` module** (this repo) is the user-facing way to do step 1–3
-  with classes; `cases/launch/small_launch_example.ipynb` walks through it.
+  with classes, and to read a recording back (import → treat → re-generate);
+  see [Generating with the module](07-generating-with-the-module.md).
+  `cases/launch/small_launch_example.ipynb` walks through it.
 - The **demo generator** (`cases/launch/make_bag.py` + `write_demo_bag.py`)
   produces the full demo recording the same way, from a fixed scenario.
 - Writers always publish **atomically** (temp file + `os.replace`), so the

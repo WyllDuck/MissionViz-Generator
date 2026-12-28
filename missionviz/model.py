@@ -22,7 +22,7 @@ import math
 
 from missionviz_msgs.bagio import (STATE_ACTIVE, STATE_DEACTIVATED,
                                    POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE,
-                                   normalize_path)
+                                   MARKER_TYPES, normalize_path)
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +165,21 @@ class EphemerisPosition(Position):
             d["propagator"] = self.propagator
         return d
 
+    @classmethod
+    def from_dict(cls, d):
+        """Build from a recording-dict position (see to_dict / read_bag)."""
+        return cls(d["position"],
+                   velocity=d.get("velocity", (0.0, 0.0, 0.0)),
+                   acceleration=d.get("acceleration", (0.0, 0.0, 0.0)),
+                   orientation=d.get("orientation", (1.0, 0.0, 0.0, 0.0)),
+                   angular_velocity=d.get("angular_velocity", (0.0, 0.0, 0.0)),
+                   covariance=d.get("covariance"),
+                   frame=d.get("frame", 1), time_system=d.get("time_system", 0),
+                   center_body=d.get("center_body", "EARTH"),
+                   frame_id=d.get("frame_id", "ecef"),
+                   object_id=d.get("object_id", ""),
+                   propagator=d.get("propagator", ""))
+
 
 class RelativePosition(Position):
     """Position in another object's body frame (missionviz_msgs/RelativeState).
@@ -176,12 +191,16 @@ class RelativePosition(Position):
     kind = PositionKind.RELATIVE
 
     def __init__(self, reference_id, target_id, position, velocity=(0.0, 0.0, 0.0),
-                 orientation=(1.0, 0.0, 0.0, 0.0), *, frame_type=1, frame_id=None):
+                 orientation=(1.0, 0.0, 0.0, 0.0), angular_velocity=(0.0, 0.0, 0.0),
+                 covariance=None, *, frame_type=1, frame_id=None):
         self.reference_id = reference_id
         self.target_id = target_id
         self.position = tuple(float(v) for v in position)
         self.velocity = tuple(float(v) for v in velocity)
         self.orientation = tuple(float(v) for v in orientation)  # [w, x, y, z]
+        self.angular_velocity = tuple(float(v) for v in angular_velocity)
+        self.covariance = tuple(float(v) for v in (covariance if covariance is not None
+                                                   else [0.0] * 36))
         self.frame_type = int(frame_type)
         self.frame_id = frame_id if frame_id is not None else f"{reference_id}_body"
 
@@ -191,7 +210,20 @@ class RelativePosition(Position):
                 "frame_type": self.frame_type, "frame_id": self.frame_id,
                 "position": list(self.position),
                 "velocity": list(self.velocity),
-                "orientation": list(self.orientation)}
+                "orientation": list(self.orientation),
+                "angular_velocity": list(self.angular_velocity),
+                "covariance": list(self.covariance)}
+
+    @classmethod
+    def from_dict(cls, d):
+        """Build from a recording-dict position (see to_dict / read_bag)."""
+        return cls(d.get("reference_id", ""), d.get("target_id", ""), d["position"],
+                   velocity=d.get("velocity", (0.0, 0.0, 0.0)),
+                   orientation=d.get("orientation", (1.0, 0.0, 0.0, 0.0)),
+                   angular_velocity=d.get("angular_velocity", (0.0, 0.0, 0.0)),
+                   covariance=d.get("covariance"),
+                   frame_type=d.get("frame_type", 1),
+                   frame_id=d.get("frame_id"))
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +248,7 @@ class PrimitiveGeometry(Geometry):
     """Basic geometry defined with ROS messages: cube, sphere, cylinder, ..."""
 
     def __init__(self, marker_type="cube", scale=(1.0, 1.0, 1.0), color=(1.0, 1.0, 1.0, 1.0),
-                 pose=None, ns="", id=0, text=""):
+                 pose=None, ns="", id=0, text="", frame_id=""):
         self.marker_type = marker_type
         self.scale = tuple(float(v) for v in scale)
         self.color = tuple(float(v) for v in color)
@@ -224,6 +256,7 @@ class PrimitiveGeometry(Geometry):
         self.ns = ns
         self.id = int(id)
         self.text = text
+        self.frame_id = frame_id
 
     def to_dict(self):
         d = {"type": self.marker_type,
@@ -232,7 +265,17 @@ class PrimitiveGeometry(Geometry):
              "ns": self.ns, "id": self.id}
         if self.text:
             d["text"] = self.text
+        if self.frame_id:
+            d["frame_id"] = self.frame_id
         return d
+
+    @classmethod
+    def from_dict(cls, d):
+        """Build from a recording-dict geometry (see to_dict / read_bag)."""
+        return cls(d.get("type", "cube"), scale=d.get("scale", (1.0, 1.0, 1.0)),
+                   color=d.get("color", (1.0, 1.0, 1.0, 1.0)), pose=d.get("pose"),
+                   ns=d.get("ns", ""), id=d.get("id", 0), text=d.get("text", ""),
+                   frame_id=d.get("frame_id", ""))
 
 
 class MeshGeometry(Geometry):
@@ -240,19 +283,63 @@ class MeshGeometry(Geometry):
     in the app; STL/DAE addresses are stored but need external conversion)."""
 
     def __init__(self, mesh_resource, scale=(1.0, 1.0, 1.0), color=(1.0, 1.0, 1.0, 1.0),
-                 pose=None, ns="", id=0):
+                 pose=None, ns="", id=0, text="", mesh_use_embedded_materials=False,
+                 frame_id=""):
         self.mesh_resource = mesh_resource
         self.scale = tuple(float(v) for v in scale)
         self.color = tuple(float(v) for v in color)
         self.pose = pose
         self.ns = ns
         self.id = int(id)
+        self.text = text
+        self.mesh_use_embedded_materials = bool(mesh_use_embedded_materials)
+        self.frame_id = frame_id
 
     def to_dict(self):
-        return {"type": "mesh", "mesh_resource": self.mesh_resource,
-                "scale": list(self.scale), "color": list(self.color),
-                "pose": self._pose_dict(self.pose),
-                "ns": self.ns, "id": self.id}
+        d = {"type": "mesh", "mesh_resource": self.mesh_resource,
+             "scale": list(self.scale), "color": list(self.color),
+             "pose": self._pose_dict(self.pose),
+             "ns": self.ns, "id": self.id}
+        if self.text:
+            d["text"] = self.text
+        if self.mesh_use_embedded_materials:
+            d["mesh_use_embedded_materials"] = True
+        if self.frame_id:
+            d["frame_id"] = self.frame_id
+        return d
+
+    @classmethod
+    def from_dict(cls, d):
+        """Build from a recording-dict geometry (see to_dict / read_bag)."""
+        return cls(d.get("mesh_resource", ""), scale=d.get("scale", (1.0, 1.0, 1.0)),
+                   color=d.get("color", (1.0, 1.0, 1.0, 1.0)), pose=d.get("pose"),
+                   ns=d.get("ns", ""), id=d.get("id", 0), text=d.get("text", ""),
+                   mesh_use_embedded_materials=d.get("mesh_use_embedded_materials", False),
+                   frame_id=d.get("frame_id", ""))
+
+
+def position_from_dict(d):
+    """Build a Position instance from a recording-dict position (None -> None)."""
+    if not d:
+        return None
+    kind = d.get("type")
+    if kind == "ephemeris":
+        return EphemerisPosition.from_dict(d)
+    if kind == "relative":
+        return RelativePosition.from_dict(d)
+    raise ValueError(f"unknown position type {kind!r} (ephemeris | relative)")
+
+
+def geometry_from_dict(d):
+    """Build a Geometry instance from a recording-dict geometry (None -> None)."""
+    if not d:
+        return None
+    kind = d.get("type")
+    if kind == "mesh":
+        return MeshGeometry.from_dict(d)
+    if kind in MARKER_TYPES:
+        return PrimitiveGeometry.from_dict(d)
+    raise ValueError(f"unknown geometry type {kind!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -483,6 +570,46 @@ class Recording:
             if o.id == object_id:
                 return o
         raise KeyError(object_id)
+
+    # -- input ---------------------------------------------------------------
+    @classmethod
+    def from_dict(cls, d):
+        """Build a Recording from a recording dict (the to_dict() shape, e.g.
+        produced by read_bag()). Builds through the public add_* API, so the
+        result can be inspected, modified and re-generated with generate()."""
+        rec = cls(d["name"], d["epoch"], d["duration_s"])
+        for s in d.get("segments", []):
+            rec.add_segment(Segment(s["name"], s["t_start"], s["t_end"]))
+        for e in d.get("events", []):
+            rec.add_event(Event(e["t"], e["name"], e.get("kind", ""), e.get("payload"),
+                                position=position_from_dict(e.get("position"))))
+        for t in d.get("topics", []):
+            rec.add_topic(DataTopic(t["path"], t["type"], t["series"],
+                                    name=t.get("name", ""), units=t.get("units", ""),
+                                    frame=t.get("frame", ""), t_start=t.get("t_start"),
+                                    t_end=t.get("t_end"), const=t.get("const", False),
+                                    interp=t.get("interp", ""),
+                                    max_points=t.get("max_points", 0)))
+        for o in d.get("objects", []):
+            obj = MissionObject(o["id"], o.get("label"), o.get("parent"))
+            for s in o.get("samples", []):
+                obj.add_snapshot(s["t"], position=position_from_dict(s.get("position")),
+                                 geometry=geometry_from_dict(s.get("geometry")),
+                                 state=s.get("state", 0), label=s.get("label"),
+                                 parent=s.get("parent"))
+            conn = o.get("connections")
+            if conn:
+                for ct, paths in zip(conn["t"], conn["topics"]):
+                    obj.set_topics(ct, *paths)
+            rec.add_object(obj)
+        return rec
+
+    @classmethod
+    def from_bag(cls, path, *, typestore=None):
+        """Import a MissionViz .bag file back into a Recording (reverse of
+        generate()): read it, treat the information, re-generate it."""
+        from .reader import read_bag
+        return cls.from_dict(read_bag(path, typestore=typestore))
 
     # -- output --------------------------------------------------------------
     def to_dict(self) -> dict:

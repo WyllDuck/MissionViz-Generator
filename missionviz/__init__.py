@@ -16,6 +16,7 @@ Define the data with the model classes, then call `Recording.generate()`:
     vehicle.connect(0.0, "/status/vehicle/altitude")
     rec.add_object(vehicle)
     rec.generate("my-launch.bag")   # orchestrator polices rules -> translator writes
+    rec2 = Recording.from_bag("my-launch.bag")  # read it back (reader.py), treat, re-generate
 
 Layout:
 - `model.py`       — data classes (Position/Geometry/Recordable hierarchies)
@@ -23,6 +24,8 @@ Layout:
 - `orchestrator.py`— Orchestrator base + MissionVizOrchestrator (fail fast)
 - `translator/`    — the rosbag-writing code (Translator base, Ros1BagTranslator,
                      the Rosbag builder and write_bag dict writer)
+- `reader.py`      — the reverse direction: read_bag() parses a .bag back into
+                     a recording dict; Recording.from_bag() builds model objects
 
 The message definitions these build on live in the missionviz_msgs package.
 """
@@ -36,12 +39,14 @@ from missionviz_msgs.bagio import (STATE_ACTIVE, STATE_DEACTIVATED,
 from .model import (Recording, MissionObject, Snapshot, DataTopic, Event, Segment,
                     Recordable, State, PositionKind,
                     Position, NoPosition, EphemerisPosition, RelativePosition,
-                    Geometry, PrimitiveGeometry, MeshGeometry)
+                    Geometry, PrimitiveGeometry, MeshGeometry,
+                    position_from_dict, geometry_from_dict)
 from .rules import (Rule, Violation, ReservedNamespaceRule, PositionRule,
                     ObjectTreeRule, ConnectionRule, GeometryRule, StateRule,
                     LifecycleRule)
 from .orchestrator import Orchestrator, MissionVizOrchestrator, RuleViolationError
 from .translator import Translator, Ros1BagTranslator, Rosbag, write_bag
+from .reader import read_bag
 
 __all__ = [
     # data model
@@ -49,12 +54,13 @@ __all__ = [
     "Recordable", "State", "PositionKind",
     "Position", "NoPosition", "EphemerisPosition", "RelativePosition",
     "Geometry", "PrimitiveGeometry", "MeshGeometry",
+    "position_from_dict", "geometry_from_dict",
     # rules + orchestrator
     "Rule", "Violation", "ReservedNamespaceRule", "PositionRule", "ObjectTreeRule",
     "ConnectionRule", "GeometryRule", "StateRule", "LifecycleRule",
     "Orchestrator", "MissionVizOrchestrator", "RuleViolationError",
-    # translator
-    "Translator", "Ros1BagTranslator", "Rosbag", "write_bag",
+    # translator (write) + reader (read back)
+    "Translator", "Ros1BagTranslator", "Rosbag", "write_bag", "read_bag",
     # schema constants (convenience re-exports from missionviz_msgs)
     "STATE_ACTIVE", "STATE_DEACTIVATED",
     "POSITION_NONE", "POSITION_EPHEMERIS", "POSITION_RELATIVE",
