@@ -35,7 +35,7 @@ flowchart LR
 | `Recording(name, epoch, duration_s)` | the whole recording; `add_event` / `add_segment` / `add_topic` / `add_object`, then `generate(path)` |
 | `MissionObject(id, label, parent)` | an object: `add_snapshot(t, position, geometry, state, ...)` builds its time series; `set_topics` / `connect` / `disconnect` record its **time-varying topic subscriptions** |
 | `DataTopic(path, kind, series, ...)` | a free-form data topic under its own structure; `kind` selects the message type (see [Data topics](03-data-topics.md)) |
-| `Event(t, name, kind, payload, position)` / `Segment(name, t_start, t_end)` | timeline markers (see [Events and segments](04-events-and-segments.md)) |
+| `Event(t, name, kind, position)` / `Segment(name, t_start, t_end)` | timeline markers (see [Events and segments](04-events-and-segments.md)) |
 | `EphemerisPosition(...)` / `RelativePosition(...)` | the only two possible positions — absolute or relative (see [Objects](02-objects.md)). Each snapshot takes the position it has **at that time**: switching between them mid-recording (and changing a relative position's `reference_id`) is legal — the reader splits the object's position into per-segment virtual topics (see [Changing position kind and reference frame mid-recording](02-objects.md#changing-position-kind-and-reference-frame-mid-recording)) |
 | `PrimitiveGeometry(...)` / `MeshGeometry(...)` | RViz-style marker geometry: cube/sphere/cylinder/... primitives or a mesh file address |
 | `State.ACTIVE` / `State.DEACTIVATED` | object alive/dead state on a snapshot |
@@ -48,7 +48,7 @@ from missionviz import (Recording, MissionObject, DataTopic, Event, Segment,
 
 rec = Recording("my-launch", "2026-03-01T14:00:00Z", 600.0)
 rec.add_segment(Segment("Ascent", 0.0, 152.0))
-rec.add_event(Event(0.0, "liftoff", "milestone", {"site": "2.5 N 52.8 W"}))
+rec.add_event(Event(0.0, "liftoff", "milestone"))
 
 t = [0.0, 1.0, 2.0]
 rec.add_topic(DataTopic("/status/vehicle/altitude", "scalar",

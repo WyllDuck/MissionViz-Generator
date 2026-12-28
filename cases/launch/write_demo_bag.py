@@ -410,7 +410,7 @@ EPHEMERIS_PROPAGATOR = "MissionViz demo / numerical gradient"
 
 
 def fade_weight(tg, t_kill, fade_s=5.0):
-    """Offset weight: 1 through the kill time, linear fade to 0 over fade_s."""
+    """Offset weight: 1 through the separation time, linear fade to 0 over fade_s."""
     tg = np.asarray(tg, dtype=float)
     w = np.ones_like(tg)
     m = tg > t_kill
@@ -770,9 +770,9 @@ def build_demo_recording() -> dict:
     # ---- absolute ECEF ephemeris + body-relative state ----
     # Derived from the same trajectory samples converted to ECEF with
     # lla_to_ecef, plus small parent-body offsets that are held through each
-    # link's frame_edges_killed time and fade linearly to zero over 5 s, so the
-    # adjusted absolute trajectories join the independent ones smoothly and
-    # the relative series remain valid after link kill for pose reconstruction.
+    # separation event and fade linearly to zero over 5 s, so the adjusted
+    # absolute trajectories join the independent ones smoothly and the
+    # relative series remain valid after separation for pose reconstruction.
     PARENT_ID = "vehicle"
 
     def vehicle_on_grid(tg):
@@ -955,26 +955,20 @@ def build_demo_recording() -> dict:
         {"t": round(t_maxq, 1), "name": "max-Q", "kind": "derived",
          "position": eph_at(float(lat[i_maxq]), float(lon[i_maxq]), float(alt[i_maxq]))},
         {"t": 150.0, "name": "MECO-1", "kind": "imported"},
-        {"t": t_stag, "name": "staging", "kind": "imported",
-         "payload": {"frame_edges_killed": ["body:booster->vehicle"]}},
+        {"t": t_stag, "name": "staging", "kind": "imported"},
         {"t": 154.0, "name": "stage2-ignition", "kind": "imported"},
-        {"t": t_fair, "name": "fairing-separation", "kind": "imported",
-         "payload": {"frame_edges_killed": ["body:fairing_a->vehicle", "body:fairing_b->vehicle"]}},
+        {"t": t_fair, "name": "fairing-separation", "kind": "imported"},
         {"t": 450.0, "name": "MECO-2", "kind": "imported"},
         {"t": 460.0, "name": "kick-ignition", "kind": "imported"},
         {"t": 520.0, "name": "SECO", "kind": "imported"},
         {"t": t_sep, "name": "satellite-separation", "kind": "imported",
-         "payload": {"frame_edges_killed": ["body:satellite->vehicle"]},
          "position": eph_at(lat_sep, lon_sep, alt_sep)},
-        {"t": t_sep, "name": "kick-separation", "kind": "imported",
-         "payload": {"frame_edges_killed": ["body:kick_stage->vehicle"]}},
+        {"t": t_sep, "name": "kick-separation", "kind": "imported"},
         {"t": round(t_impact_f, 1), "name": "fairing-impact", "kind": "derived",
-         "payload": {"objects_deactivated": ["fairing_a", "fairing_b"]},
          "position": {"type": "relative", "reference_id": PARENT_ID, "target_id": "fairing_a",
                       "frame_type": 1, "position": [float(x) for x in p_rel_fair],
                       "orientation": [1.0, 0.0, 0.0, 0.0], "frame_id": "vehicle_body"}},
         {"t": round(t_impact_b, 1), "name": "booster-impact", "kind": "derived",
-         "payload": {"objects_deactivated": ["booster"]},
          "position": eph_at(float(lat[i_hit]), float(b_lon[i_hit]), 0.0)},
     ]
     events.sort(key=lambda e: e["t"])

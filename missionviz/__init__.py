@@ -7,7 +7,7 @@ Define the data with the model classes, then call `Recording.generate()`:
 
     rec = Recording("my-launch", "2026-03-01T14:00:00Z", 600.0)
     rec.add_segment(Segment("Ascent", 0.0, 152.0))
-    rec.add_event(Event(0.0, "liftoff", "milestone", {"site": "2.5 N 52.8 W"}))
+    rec.add_event(Event(0.0, "liftoff", "milestone"))
     rec.add_topic(DataTopic("/status/vehicle/altitude", "scalar",
                             {"t": t, "v": alt}, name="altitude", units="m"))
     vehicle = MissionObject("vehicle", "Launch vehicle")

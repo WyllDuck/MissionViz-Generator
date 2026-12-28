@@ -21,7 +21,6 @@ Schema 3.0-bag (object-based). The recording dict shape:
 relative_state) and maps to a ROS message type via ROS_TYPE_FOR_KIND.
 """
 
-import json
 from pathlib import Path
 
 from missionviz_msgs.bagio import (ROS_TYPE_FOR_KIND, META_TOPIC, EVENTS_TOPIC,
@@ -102,7 +101,6 @@ def _position_fields(pos: dict) -> tuple[int, dict, dict]:
 def event_fields(ev: dict) -> dict:
     """missionviz_msgs/Event `fields` dict for one recording-dict event."""
     fields = {"t": float(ev["t"]), "name": ev["name"], "kind": ev.get("kind", ""),
-              "payload_json": json.dumps(ev.get("payload", {})),
               "position_kind": POSITION_NONE, "ephemeris": {}, "relative": {}}
     pos = ev.get("position")
     if not pos:

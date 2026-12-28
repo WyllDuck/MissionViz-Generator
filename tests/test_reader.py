@@ -80,8 +80,8 @@ def _synthetic_recording() -> Recording:
     rec = Recording("synthetic", "2026-03-01T14:00:00Z", 100.0)
     rec.add_segment(Segment("Ascent", 0.0, 50.0))
     rec.add_segment(Segment("Orbit", 50.0, 100.0))
-    rec.add_event(Event(0.0, "liftoff", "milestone", {"site": "Kourou"}))
-    rec.add_event(Event(50.0, "separation", "milestone", {"seq": 2},
+    rec.add_event(Event(0.0, "liftoff", "milestone"))
+    rec.add_event(Event(50.0, "separation", "milestone",
                         position=EphemerisPosition((1.0, 2.0, 3.0), object_id="vehicle")))
 
     t = np.arange(0.0, 100.0, 0.5)
@@ -167,7 +167,7 @@ def test_synthetic_roundtrip_all_kinds(tmp_path):
                                      "topics": [["/telecom/link_quality", "/status/mode"],
                                                 ["/telecom/link_quality"]]}
     assert d["objects"][1]["samples"][0]["geometry"]["mesh_resource"].endswith("antenna.glb")
-    assert d["events"][1]["payload"] == {"seq": 2}
+    assert "payload" not in d["events"][1]
     assert d["events"][1]["position"]["type"] == "ephemeris"
 
     # model-level import re-generates the identical bag

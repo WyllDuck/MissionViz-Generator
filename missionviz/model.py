@@ -360,15 +360,14 @@ class Recordable(ABC):
 class Event(Recordable):
     """One missionviz_msgs/Event on the reserved /mviz/events topic."""
 
-    def __init__(self, t, name, kind="", payload=None, position=None):
+    def __init__(self, t, name, kind="", position=None):
         super().__init__(t)
         self.name = name
         self.kind = kind
-        self.payload = dict(payload) if payload else {}
         self.position = position  # Position instance or None
 
     def to_dict(self):
-        d = {"t": self.t, "name": self.name, "kind": self.kind, "payload": self.payload}
+        d = {"t": self.t, "name": self.name, "kind": self.kind}
         if self.position is not None:
             d["position"] = self.position.to_dict()
         return d
@@ -581,7 +580,7 @@ class Recording:
         for s in d.get("segments", []):
             rec.add_segment(Segment(s["name"], s["t_start"], s["t_end"]))
         for e in d.get("events", []):
-            rec.add_event(Event(e["t"], e["name"], e.get("kind", ""), e.get("payload"),
+            rec.add_event(Event(e["t"], e["name"], e.get("kind", ""),
                                 position=position_from_dict(e.get("position"))))
         for t in d.get("topics", []):
             rec.add_topic(DataTopic(t["path"], t["type"], t["series"],

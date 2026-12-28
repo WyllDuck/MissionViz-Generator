@@ -154,12 +154,7 @@ def _read_events(reader, ts, conn, errors) -> list[dict]:
         except SerdeError:
             errors.append(f"event at bag time {ts_ns}: unreadable message ignored")
             continue
-        ev = {"t": float(m.t), "name": m.name, "kind": m.kind, "payload": {}}
-        if m.payload_json:
-            try:
-                ev["payload"] = json.loads(m.payload_json)
-            except json.JSONDecodeError:
-                errors.append(f"event {m.name!r}: invalid payload_json ignored")
+        ev = {"t": float(m.t), "name": m.name, "kind": m.kind}
         kind = int(m.position_kind)
         if kind not in (POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE):
             errors.append(f"event {m.name!r}: invalid position_kind {kind} — position ignored")
@@ -624,11 +619,6 @@ class BagReader:
                     self._error(f"event at bag time {ts_ns}: unreadable message ignored")
                     continue
                 ev = {"t": float(m.t), "name": m.name, "kind": m.kind}
-                if m.payload_json:
-                    try:
-                        ev["payload"] = json.loads(m.payload_json)
-                    except json.JSONDecodeError:
-                        self._error(f"event '{m.name}': invalid payload_json ignored")
                 pos = _event_position(m)
                 if pos is not None:
                     ev["position"] = pos

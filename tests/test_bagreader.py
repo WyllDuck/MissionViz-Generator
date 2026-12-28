@@ -24,7 +24,7 @@ def base_rec():
     return {
         "name": "t", "epoch": EPOCH, "duration_s": 100.0,
         "segments": [{"name": "s1", "t_start": 0.0, "t_end": 50.0}],
-        "events": [{"t": 10.0, "name": "ev", "kind": "imported", "payload": {"k": 1}}],
+        "events": [{"t": 10.0, "name": "ev", "kind": "imported"}],
         "topics": [
             {"path": "/propulsion/thrust", "name": "thrust", "type": "scalar",
              "units": "N", "frame": "", "t_start": 0.0, "t_end": 100.0,
@@ -75,7 +75,7 @@ def test_catalog_shape_and_meta(tmp_path):
     net = next(o for o in cat["objects"] if o["id"] == "net")
     assert net["abstract"] is True and net["position_topic"] is None
     assert net["parent"] == "vehicle"
-    assert cat["events"][0]["payload"] == {"k": 1}
+    assert "payload" not in cat["events"][0]
     m = bag.meta()
     assert (m["n_objects"], m["n_topics"], m["n_events"], m["n_errors"]) == (2, 2, 1, 0)
     bag.close()

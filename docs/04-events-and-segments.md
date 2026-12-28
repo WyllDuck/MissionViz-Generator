@@ -14,17 +14,7 @@ One `missionviz_msgs/Event` message per event:
 | `t` | seconds since epoch (convenience copy of the stamp) |
 | `name` | e.g. `liftoff`, `staging`, `SECO` |
 | `kind` | free-form string — the timeline **sublevel** grouping (`imported`, `derived`, `milestone`, `configuration`, ...) |
-| `payload_json` | optional JSON payload (see below) |
 | `position_kind` + `ephemeris` / `relative` | **optional location**: `0` = none, `1` = absolute (`EphemerisSample`), `2` = relative to a frame (`RelativeState`) |
-
-### Payloads carry structure
-
-`payload_json` is free-form JSON, but some keys have meaning for the app:
-
-| Key | Effect |
-|---|---|
-| `frame_edges_killed` | list of `body:<child>-><parent>` edges whose TF link is **killed** from this event on (e.g. staging at 152 s kills `booster→vehicle`). The recorded relative measurements stay valid — only the edge becomes inactive. |
-| `objects_deactivated` | informational: which objects deactivate at this event (the object snapshots themselves carry the actual `state`). |
 
 ### Located events
 
@@ -36,10 +26,9 @@ location still appear on the timeline.
 flowchart LR
     subgraph events["/mviz/events — one message per event"]
         e1["liftoff · t=0 · milestone"]
-        e2["staging · t=152 · configuration<br/>payload: frame_edges_killed"]
-        e3["SECO · t=520 · milestone<br/>payload: orbit"]
+        e2["staging · t=152 · configuration"]
+        e3["SECO · t=520 · milestone"]
     end
-    e2 -->|"kills TF edge"| edge["booster → vehicle<br/>(RelativeState edge)"]
     e1 -.->|"optional location"| loc["EphemerisSample or<br/>RelativeState"]
 ```
 
