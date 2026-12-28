@@ -36,7 +36,7 @@ flowchart LR
 | `MissionObject(id, label, parent)` | an object: `add_snapshot(t, position, geometry, state, ...)` builds its time series; `set_topics` / `connect` / `disconnect` record its **time-varying topic subscriptions** |
 | `DataTopic(path, kind, series, ...)` | a free-form data topic under its own structure; `kind` selects the message type (see [Data topics](03-data-topics.md)) |
 | `Event(t, name, kind, payload, position)` / `Segment(name, t_start, t_end)` | timeline markers (see [Events and segments](04-events-and-segments.md)) |
-| `EphemerisPosition(...)` / `RelativePosition(...)` | the only two possible positions — absolute or relative (see [Objects](02-objects.md)) |
+| `EphemerisPosition(...)` / `RelativePosition(...)` | the only two possible positions — absolute or relative (see [Objects](02-objects.md)). Each snapshot takes the position it has **at that time**: switching between them mid-recording (and changing a relative position's `reference_id`) is legal — the reader splits the object's position into per-segment virtual topics (see [Changing position kind and reference frame mid-recording](02-objects.md#changing-position-kind-and-reference-frame-mid-recording)) |
 | `PrimitiveGeometry(...)` / `MeshGeometry(...)` | RViz-style marker geometry: cube/sphere/cylinder/... primitives or a mesh file address |
 | `State.ACTIVE` / `State.DEACTIVATED` | object alive/dead state on a snapshot |
 

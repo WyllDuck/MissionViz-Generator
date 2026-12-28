@@ -212,18 +212,127 @@ Concretely:
 - **Catalog entry.** The virtual topic is *not* in the flat `topics[]` list
   (it lives in the reserved `/mviz/` namespace). Instead the object's catalog
   entry carries `position_topic`, `position_type` (`ephemeris` /
-  `relative_state`) and `position_t_start` / `position_t_end`. The app shows
-  it as the object's **first timeline row**, badged `obj`, and prefers it for
-  the object's map position.
+  `relative_state`) and `position_t_start` / `position_t_end` — these
+describe the **first** segment — plus **`position_segments[]`, one entry per
+contiguous run** (see the next section). The app shows the first segment as
+the object's **first timeline row**, badged `obj`, and prefers it for
+the object's map position.
 - **Abstract objects** (no position in any snapshot) get **no** virtual topic
   (`position_topic: null`) — there is nothing to put on the map.
-- **One position kind per object.** If snapshots change position kind
-  mid-stream (ephemeris → relative), that is a user error: the reader reports
-  it in `parse_errors` and ignores the offending sample.
 - **Relative objects** get a virtual topic with `RelativeState` columns
   (local position + orientation + `reference_id`/`target_id`); the globe
   resolves them through the TF graph (parent pose ∘ relative transform) to
   draw them on the map.
+
+## Changing position kind and reference frame mid-recording
+
+An object's position description is **per snapshot**, not fixed for the whole
+recording. A snapshot may carry an `EphemerisSample` (absolute) or a
+`RelativeState` (local to a reference object), and the `RelativeState`
+`reference_id` / `frame_id` may change from snapshot to snapshot. This is
+**legal and supported** — a real mission does exactly this. Example: an ISS
+refurbishment mission where a visiting vehicle
+
+1. cruises on an **absolute ephemeris**,
+2. switches to **relative positioning** for the approach, referenced to the
+   station,
+3. re-references to a **tug** when the tug takes over,
+4. switches **back to absolute ephemeris** for the departure and deorbit.
+
+### How the reader handles it — segments
+
+The reader walks the snapshots in time order and groups them into
+**segments**: maximal contiguous runs of snapshots that share the same
+position description. Two snapshots belong to the same segment when their
+position kind matches **and**, for relative positions, the `reference_id`,
+`target_id`, `frame_type` and `frame_id` all match. (For ephemeris segments
+the frame enum / `frame_id` may vary per sample inside a segment — the frame
+conversion is applied per sample downstream.)
+
+Each segment gets its **own virtual topic**:
+
+| segment | virtual topic | served as |
+|---|---|---|
+| 1 (first) | `/mviz/objects/<id>/position` | the segment's message type |
+| 2 | `/mviz/objects/<id>/position/2` | the segment's message type |
+| 3 | `/mviz/objects/<id>/position/3` | … |
+
+So the ISS example above yields four segment topics: `.../position`
+(EphemerisSample), `.../position/2` (RelativeState, reference `station`),
+`.../position/3` (RelativeState, reference `tug`), `.../position/4`
+(EphemerisSample). **Every snapshot is served** — no sample is dropped and no
+parse error is raised for a kind or reference change.
+
+The catalog object entry carries:
+
+- `position_segments[]` — one entry per segment:
+  `{t0, t1, kind, topic, label}` plus, for relative segments, `reference_id`,
+  `target_id`, `frame_id`, `frame_type`; for ephemeris segments, `frame`,
+  `frame_id`. `label` is `"position"` for the first segment, otherwise
+  `"position · relative to <ref>"` or `"position #n"`.
+- `position_topic` / `position_type` / `position_t_start` / `position_t_end` —
+  the **single-value fields describe the first segment** (kept so
+  single-segment objects — the common case — look exactly as before).
+
+Single-segment objects are completely unaffected: one virtual topic, one
+segment entry, byte-identical behavior.
+
+### What the app does with segments
+
+- The timeline shows **one intrinsic `obj` row per segment** (each with its
+  own lifetime line), so you can see when the object was absolute vs.
+  relative and to whom.
+- The globe builds the object's track **segment by segment**: ephemeris
+  segments are drawn from their own series (with per-sample frame
+  conversion); relative segments are composed through the functional TF graph
+  (parent pose ∘ relative transform) using the segment's own reference.
+- At the playhead the app follows the **active segment**: before the first
+  segment the first one applies, after the last one the last one, inside a
+  gap the previous one (the same freeze/clamp convention as position
+  sampling). Camera follow/attach clamp to the overall positioned window
+  `[first t0, last t1]`, so following survives playback past a dead object's
+  last sample.
+- The TF graph prefers **in-window** relative edges (whose topic window
+  contains the evaluation time); out-of-window edges only contribute as a
+  freeze fallback (nearest window first) and never override an available
+  absolute attitude.
+
+### Generating a kind-switching recording
+
+With the `missionviz` module you simply give each snapshot the position it
+has at that time — the orchestrator and writer record them as they are, and
+the reader segments them on load:
+
+```python
+from missionviz import Recording, MissionObject, EphemerisPosition, RelativePosition
+
+rec = Recording("iss-refurbishment", "2026-01-01T00:00:00Z", 100.0)
+
+station = MissionObject("station", "Station")
+station.add_snapshot(0.0, position=EphemerisPosition((6.4e6, 0.0, 0.0), object_id="station"))
+rec.add_object(station)
+
+tug = MissionObject("tug", "Tug")
+tug.add_snapshot(0.0, position=EphemerisPosition((6.45e6, 0.0, 0.0), object_id="tug"))
+rec.add_object(tug)
+
+vv = MissionObject("visiting_vehicle", "Visiting vehicle")
+# absolute cruise -> relative approach -> re-reference to the tug -> absolute departure
+vv.add_snapshot(0.0,  position=EphemerisPosition((6.5e6, 0.0, 0.0), object_id="visiting_vehicle"))
+vv.add_snapshot(40.0, position=RelativePosition("station", "visiting_vehicle", (0.0, 0.0, 100.0)))
+vv.add_snapshot(60.0, position=RelativePosition("station", "visiting_vehicle", (0.0, 0.0, 10.0)))
+vv.add_snapshot(70.0, position=RelativePosition("tug", "visiting_vehicle", (0.0, 0.0, 5.0)))
+vv.add_snapshot(90.0, position=EphemerisPosition((6.6e6, 0.0, 0.0), object_id="visiting_vehicle"))
+rec.add_object(vv)
+
+rec.generate("iss-refurbishment.bag")   # rules policed -> .bag written atomically
+```
+
+Reading that bag back gives `visiting_vehicle` four `position_segments`
+(ephemeris → relative-to-station → relative-to-tug → ephemeris) with virtual
+topics `.../position`, `.../position/2`, `.../position/3`, `.../position/4`.
+See [Generating with the module](07-generating-with-the-module.md) for the
+full API.
 
 ### Virtual position topic vs. a real `/ephemeris/...` data topic
 
