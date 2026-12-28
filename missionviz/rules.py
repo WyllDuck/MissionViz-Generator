@@ -14,8 +14,12 @@ The rules encode the recording format agreed for schema 3.0-bag:
 - the object tree (MissionObject.parent) is distinct from the position/TF
   tree (RelativePosition reference_id/target_id); parents must exist and be
   acyclic (ObjectTreeRule, PositionRule)
-- topic membership goes through the per-object connections and must reference
-  declared topics; a topic may connect to several objects (ConnectionRule)
+- topic membership goes through the per-object connections on
+  /mviz/objects/<id>/topics: a TIME SERIES of full lists — every subscription
+  change must be recorded at its timestamp, lists must reference declared
+  topics, records must be time-ordered, and re-recording an identical list
+  is redundant; a topic may connect to several objects (ConnectionRule,
+  LifecycleRule)
 - state is active/deactivated (StateRule); everything stays inside the
   recording's time bounds and series are time-ordered (LifecycleRule)
 """
@@ -147,7 +151,9 @@ class ObjectTreeRule(Rule):
 
 class ConnectionRule(Rule):
     """Topic connections must reference declared data topics (a topic may
-    connect to several objects)."""
+    connect to several objects), and only actual changes may be recorded:
+    each TopicList is a full list, so re-recording an identical list is
+    redundant."""
 
     name = "connections"
 
@@ -160,6 +166,10 @@ class ConnectionRule(Rule):
                     if normalize_path(p) not in declared:
                         out.append(_violation(self, f"object {o.id!r} @ t={t} connects to undeclared "
                                                     f"topic {p!r}"))
+            for (t0, p0), (t1, p1) in zip(o.connections, o.connections[1:]):
+                if p0 == p1:
+                    out.append(_violation(self, f"object {o.id!r} re-records an identical topic list "
+                                                f"at t={t1} (previous at t={t0}) — record only changes"))
         return out
 
 
@@ -259,4 +269,7 @@ class LifecycleRule(Rule):
                 in_bounds(s.t, f"object {o.id!r} snapshot")
             for t, _ in o.connections:
                 in_bounds(t, f"object {o.id!r} connection")
+            cts = [t for t, _ in o.connections]
+            if any(b < a for a, b in zip(cts, cts[1:])):
+                out.append(_violation(self, f"object {o.id!r} connection times must be non-decreasing"))
         return out

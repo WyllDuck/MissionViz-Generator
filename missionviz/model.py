@@ -288,7 +288,11 @@ class Snapshot(Recordable):
 
 class MissionObject:
     """An object: a time series of snapshots on /mviz/objects, plus its
-    topic connections on the reserved /mviz/objects/<id>/topics subtopic.
+    topic subscriptions on the reserved /mviz/objects/<id>/topics subtopic.
+
+    Subscriptions are TIME-VARYING: `connections` holds one full topic list
+    per record (see set_topics/connect/disconnect); every change of the list
+    during the recording must be recorded at its timestamp.
 
     `parent` builds the OBJECT tree (labels/ownership) — not the position/TF
     tree, which comes from RelativePosition reference_id/target_id.
@@ -308,9 +312,47 @@ class MissionObject:
         self.snapshots.append(snap)
         return snap
 
-    def connect(self, t, *paths) -> None:
-        """Connect data topics to this object at time `t` (TopicList)."""
+    def set_topics(self, t, *paths) -> None:
+        """Record the COMPLETE subscription list at time `t`.
+
+        The format stores full lists, not deltas: every call appends one
+        TopicList message on /mviz/objects/<id>/topics containing the entire
+        list of topic paths the object is subscribed to from `t` on, until
+        the next record. **Every subscription change during the recording
+        must be recorded with a new call** — the active list at any time is
+        the latest record at or before that time (empty before the first).
+        """
         self.connections.append((float(t), [normalize_path(p) for p in paths]))
+
+    def topics_at(self, t) -> list[str]:
+        """The active subscription list at time `t`: the latest record at or
+        before `t` (empty list before the first record)."""
+        best_t, best = None, []
+        for ct, paths in self.connections:
+            if ct <= t and (best_t is None or ct >= best_t):
+                best_t, best = ct, paths
+        return list(best)
+
+    def connect(self, t, *paths) -> None:
+        """Subscribe to additional topics at time `t`.
+
+        Convenience around set_topics(): records a new full list = the active
+        list at `t` plus `paths` (duplicates removed, order preserved).
+        """
+        new = list(dict.fromkeys([*self.topics_at(t),
+                                  *[normalize_path(p) for p in paths]]))
+        self.set_topics(t, *new)
+
+    def disconnect(self, t, *paths) -> None:
+        """Unsubscribe from topics at time `t`.
+
+        Convenience around set_topics(): records a new full list = the active
+        list at `t` minus `paths`. Disconnecting everything records an empty
+        list (the object has no subscriptions from `t` on).
+        """
+        drop = {normalize_path(p) for p in paths}
+        new = [p for p in self.topics_at(t) if p not in drop]
+        self.set_topics(t, *new)
 
     def to_dict(self):
         d = {"id": self.id, "label": self.label, "parent": self.parent or None,

@@ -13,7 +13,9 @@ object-based: absolute and relative positions are carried by full Object
 snapshots on /mviz/objects, while telemetry lives in a FLAT catalog of
 free-form data topics outside the reserved /mviz/ namespace. Objects connect
 to those topics through /mviz/objects/<id>/topics TopicList messages; a topic
-may be connected to several objects.
+may be connected to several objects. Subscriptions are TIME-VARYING: every
+change of an object's topic list during the recording is recorded as a new
+full-list TopicList at the change timestamp (see subscription_changes below).
 
 The internal _build_legacy_demo_recording() function is deliberately retained
 as the mathematical/data source. build_demo_recording() converts that source
@@ -1374,6 +1376,54 @@ def build_demo_recording() -> dict:
     topics.append(antenna_status)
     connect("antenna", antenna_status["path"])
 
+    # --- Time-varying subscriptions --------------------------------------
+    # Every change of an object's topic list during the recording is recorded
+    # as a new full-list TopicList message on /mviz/objects/<id>/topics at the
+    # change timestamp. The active list at time t is the latest record at or
+    # before t; before an object's first record it has no subscriptions.
+    event_t = {ev["name"]: float(ev["t"]) for ev in legacy["events"]}
+    # (object_id, event name, action, paths): "connect" adds paths to the
+    # active list, "disconnect" removes them (paths=None empties the list).
+    subscription_changes = [
+        ("booster", "MECO-1", "disconnect", ["/propulsion/booster/thrust"]),
+        ("booster", "booster-impact", "disconnect", None),
+        ("fairing_a", "fairing-impact", "disconnect", None),
+        ("fairing_b", "fairing-impact", "disconnect", None),
+        ("vehicle", "MECO-2", "disconnect", ["/propulsion/vehicle/thrust"]),
+        ("kick_stage", "SECO", "disconnect", ["/propulsion/kick_stage/thrust"]),
+        ("antenna", "fairing-separation", "connect", ["/status/antenna/status"]),
+        ("electrical_grid", "satellite-separation", "connect",
+         ["/payload/satellite/battery_voltage"]),
+    ]
+    # Objects whose first record is not at t=0: they only start transmitting
+    # at this event (no subscriptions before the first record).
+    first_record_event = {"satellite": "satellite-separation"}
+    # Paths excluded from the initial list (added back by a later change).
+    initial_exclusions = {"antenna": {"/status/antenna/status"}}
+
+    def _subscription_series(object_id: str) -> dict:
+        initial = [p for p in connections[object_id]
+                   if p not in initial_exclusions.get(object_id, set())]
+        first_t = (event_t[first_record_event[object_id]]
+                   if object_id in first_record_event else 0.0)
+        series_t, series_topics = [first_t], [list(initial)]
+        current = list(initial)
+        for oid, ev_name, action, paths in subscription_changes:
+            if oid != object_id:
+                continue
+            if action == "connect":
+                new = list(dict.fromkeys([*current, *paths]))
+            else:
+                drop = set(paths) if paths is not None else set(current)
+                new = [p for p in current if p not in drop]
+            if new != current:
+                series_t.append(event_t[ev_name])
+                series_topics.append(new)
+                current = new
+        return {"t": series_t, "topics": series_topics}
+
+    connection_series = {oid: _subscription_series(oid) for oid in connections}
+
     # Object order is part of the deterministic demo contract.
     object_specs = [
         ("earth", "Earth", None, "ephemeris"),
@@ -1402,7 +1452,7 @@ def build_demo_recording() -> dict:
             objects.append({
                 "id": object_id, "label": label, "parent": parent,
                 "samples": samples,
-                "connections": {"t": [0.0], "topics": [list(connections[object_id])]},
+                "connections": connection_series[object_id],
             })
             continue
 
@@ -1431,7 +1481,7 @@ def build_demo_recording() -> dict:
         objects.append({
             "id": object_id, "label": label, "parent": parent,
             "samples": samples,
-            "connections": {"t": [0.0], "topics": [list(connections[object_id])]},
+            "connections": connection_series[object_id],
         })
 
     return {
@@ -1573,11 +1623,25 @@ def validate_demo_recording(rec: dict) -> None:
         conn = obj["connections"]
         require(len(conn["t"]) == len(conn["topics"]) and conn["t"],
                 f"{object_id} invalid connections")
+        require(all(b >= a for a, b in zip(conn["t"], conn["t"][1:])),
+                f"{object_id} connection times not non-decreasing")
+        require(all(a != b for a, b in zip(conn["topics"], conn["topics"][1:])),
+                f"{object_id} re-records an identical topic list")
         for paths in conn["topics"]:
             require(len(paths) == len(set(paths)), f"{object_id} duplicate connection")
             for path in paths:
                 require(path in topics, f"{object_id} connects unknown topic {path}")
                 require(not path.startswith("/mviz/"), f"{object_id} reserved connection")
+
+    # The demo must genuinely exercise time-varying subscriptions: every
+    # change is a new full-list record, and the satellite only starts
+    # transmitting at separation (no record before t=520).
+    require(any(len(obj["connections"]["t"]) > 1 for obj in objects.values()),
+            "demo must exercise time-varying subscriptions")
+    require(objects["satellite"]["connections"]["t"] == [520.0],
+            "satellite subscriptions must start at satellite-separation")
+    require(objects["booster"]["connections"]["topics"][-1] == [],
+            "booster subscriptions must end empty at booster-impact")
 
     # Parent cycles are rejected before writing, rather than reported later by
     # the reader as parse errors.

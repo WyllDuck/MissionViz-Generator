@@ -66,7 +66,7 @@ invented-ascent-multipart.bag                 ← one recording (6000 s)
 | `/mviz/meta` | `missionviz_msgs/RecordingMeta` | **Latched** catalog: recording name, epoch, duration, segments, and the **flat topic list** (`TopicInfo[]`). This is the `rostopic list`/`info` equivalent — it rides inside the bag itself. Objects are *not* declared here. |
 | `/mviz/events` | `missionviz_msgs/Event` | One message per event (liftoff, staging, SECO, ...). See [Events and segments](04-events-and-segments.md). |
 | `/mviz/objects` | `missionviz_msgs/Object` | **Time series of full snapshots** — one message per object per update. This is what defines the objects. See [Objects](02-objects.md). |
-| `/mviz/objects/<id>/topics` | `missionviz_msgs/TopicList` | Time series of full topic-path lists: which data topics the object is connected to **at that time**. |
+| `/mviz/objects/<id>/topics` | `missionviz_msgs/TopicList` | Time series of **full** topic-path lists: which data topics the object is connected to **at that time**. **Every subscription change must be recorded** as a new message at its timestamp — see [Objects](02-objects.md#subscription-changes-over-time--the-rules). |
 | `/mviz/objects/<id>/position` | *(virtual — not stored)* | The reader **serves** each positioned object's snapshot position as a virtual topic with the same column layout as a real ephemeris/relative topic, so plots and the globe consume object position like any topic. |
 
 ## Message stamps

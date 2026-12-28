@@ -64,7 +64,7 @@ recording.bag
 ├── /mviz/meta                  latched catalog (name, epoch, segments, topics)
 ├── /mviz/events                one message per event
 ├── /mviz/objects               time series of object snapshots
-├── /mviz/objects/<id>/topics   which data topics each object is connected to
+├── /mviz/objects/<id>/topics   time-varying subscriptions: one full topic list per change
 └── /your/own/topic/paths       data topics (telemetry, ephemeris, ...)
 ```
 

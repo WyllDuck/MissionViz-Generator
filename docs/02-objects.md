@@ -129,6 +129,48 @@ flowchart LR
   `vehicle` and `mission_control`).
 - The app shows these as repeated timeline rows under each object.
 
+### Subscription changes over time — the rules
+
+Each `TopicList` message is a **full list** (a snapshot), never a delta, and
+**every change of an object's subscriptions during the recording must be
+recorded** as a new message at the change timestamp:
+
+- The **active list at time `t`** is the latest message at or before `t`.
+- **Before the first message** the object has no subscriptions.
+- An **empty list** means the object has no subscriptions from that time on
+  (e.g. a destroyed booster stops transmitting).
+- Re-recording an **identical list** is redundant and not allowed; message
+  times must be **non-decreasing**.
+
+Example — the demo recording's booster (MECO-1 at 150 s, impact at 481 s):
+
+| message time | full topic list (abridged) | meaning |
+|---|---|---|
+| `t = 0` | `/attitude/booster`, `/status/booster/speed`, `/propulsion/booster/thrust`, `/ephemeris/booster`, `/tf/booster` | initial subscriptions |
+| `t = 150` | same **minus** `/propulsion/booster/thrust` | engine cutoff (MECO-1) |
+| `t = 481` | `[]` (empty) | impact — telemetry ends |
+
+```mermaid
+flowchart LR
+    subgraph bag["/mviz/objects/booster/topics — one full list per change"]
+        m0["t=0<br/>5 topics"]
+        m1["t=150<br/>4 topics (thrust removed)"]
+        m2["t=481<br/>empty list"]
+        m0 --> m1 --> m2
+    end
+    q100["query t=100"] -->|latest record ≤ t| m0
+    q200["query t=200"] -->|latest record ≤ t| m1
+    q500["query t=500"] -->|latest record ≤ t| m2
+```
+
+With the `missionviz` module these records are written with
+`set_topics(t, *paths)` (complete list), `connect(t, *paths)` (add to the
+active list) and `disconnect(t, *paths)` (remove from it); `topics_at(t)`
+returns the active list at any time. The orchestrator rejects undeclared
+topic paths, out-of-order records and identical consecutive lists — but it
+**cannot know about changes you did not record**: recording every change is
+the generator's responsibility.
+
 ## Virtual position topics
 
 The reader additionally serves each positioned object's snapshot position as a

@@ -4,7 +4,7 @@
 
 | Schema | Status |
 |---|---|
-| **`3.0-bag`** (object-based) | **current** — objects as snapshot time series on `/mviz/objects`, flat topic catalog, free-form data topics, per-object `TopicList` connections |
+| **`3.0-bag`** (object-based) | **current** — objects as snapshot time series on `/mviz/objects`, flat topic catalog, free-form data topics, per-object `TopicList` subscription time series (every change recorded) |
 | `2.0-bag` (part-based + trajectory/TF) | **legacy — refused** at load |
 | `1.0-bag` (part-based) | **legacy — refused** at load |
 
@@ -39,6 +39,11 @@ flowchart TB
   and in `catalog.parse_errors[]`.
 - **Relative objects** (position via `RelativeState`) are drawn through the
   functional TF graph: parent pose ∘ relative transform.
+- **Time-varying subscriptions**: `/mviz/objects/<id>/topics` carries one
+  full-list `TopicList` per subscription change; the reader exposes the whole
+  history in the catalog (`objects[].connections.t` / `.topics`) and the app
+  timeline follows the active list at the playhead. See
+  [Objects](02-objects.md#subscription-changes-over-time--the-rules).
 
 ## How a recording is produced
 
