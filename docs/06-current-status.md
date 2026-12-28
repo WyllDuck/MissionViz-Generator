@@ -30,7 +30,9 @@ flowchart TB
 
 - **Virtual position topics**: each positioned object's snapshot position is
   served as `/mviz/objects/<id>/position` (same columns as a real
-  ephemeris/relative topic) so views consume object position like any topic.
+  ephemeris/relative topic) so views consume object position like any topic —
+  derived on read, never stored; see [Objects](02-objects.md) for the full
+  mechanism and how it differs from a real `/ephemeris/...` data topic.
 - **Error policy**: user errors found in the bag are **reported as plain-text
   lines, never corrected** — the offending information is ignored. Reported
   kinds include: unknown parents, parent cycles, connections to undeclared

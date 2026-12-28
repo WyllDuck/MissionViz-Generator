@@ -171,10 +171,69 @@ topic paths, out-of-order records and identical consecutive lists — but it
 **cannot know about changes you did not record**: recording every change is
 the generator's responsibility.
 
-## Virtual position topics
+## Virtual position topics — object position, served like any data topic
 
-The reader additionally serves each positioned object's snapshot position as a
-**virtual topic** at `/mviz/objects/<id>/position` — same column layout as a
-real ephemeris/relative topic — so the globe and plots consume object position
-like any other topic. These virtual topics are *not stored in the file*; they
-are derived from the snapshots when reading.
+An object's position **lives inside its snapshots**: every `Object` message on
+`/mviz/objects` embeds an `EphemerisSample` or `RelativeState`. But the globe,
+the plots and the camera need position *as a topic* — a time series they can
+window, decimate, plot and follow. Rather than forcing you to also publish a
+separate position data topic (and keep two copies in sync), the **reader
+derives one for you**:
+
+```mermaid
+flowchart LR
+    subgraph file["In the .bag file"]
+        snaps["/mviz/objects<br/>Object snapshots<br/>(each embeds a position)"]
+    end
+    subgraph reader["When reading (app server)"]
+        extract["extract the embedded position<br/>of every snapshot"]
+        cols["pack into columns — same layout<br/>as a real ephemeris / relative topic"]
+        snaps --> extract --> cols
+    end
+    vt["/mviz/objects/&lt;id&gt;/position<br/><b>virtual topic</b> — not stored in the file"]
+    cols --> vt
+    api["same windowed topic endpoint<br/>(t0, t1, max_points) as real topics"]
+    vt --> api
+    api --> views["globe tracks & markers · 2D/3D plots ·<br/>camera follow · timeline 'obj' row"]
+```
+
+Concretely:
+
+- **Same columns, same endpoint.** The derived series has exactly the column
+  layout of a real `EphemerisSample` (or `RelativeState`) topic, and is served
+  through the same `GET /api/topics/<path>` windowed/decimated read — the views
+  cannot tell (and need not care) that it is derived.
+- **Snapshot rate, not telemetry rate.** The virtual topic has one sample per
+  object snapshot (the demo writes snapshots on a 1 s grid). If you need
+  denser position telemetry, publish a real data topic as well — see below.
+- **Catalog entry.** The virtual topic is *not* in the flat `topics[]` list
+  (it lives in the reserved `/mviz/` namespace). Instead the object's catalog
+  entry carries `position_topic`, `position_type` (`ephemeris` /
+  `relative_state`) and `position_t_start` / `position_t_end`. The app shows
+  it as the object's **first timeline row**, badged `obj`, and prefers it for
+  the object's map position.
+- **Abstract objects** (no position in any snapshot) get **no** virtual topic
+  (`position_topic: null`) — there is nothing to put on the map.
+- **One position kind per object.** If snapshots change position kind
+  mid-stream (ephemeris → relative), that is a user error: the reader reports
+  it in `parse_errors` and ignores the offending sample.
+- **Relative objects** get a virtual topic with `RelativeState` columns
+  (local position + orientation + `reference_id`/`target_id`); the globe
+  resolves them through the TF graph (parent pose ∘ relative transform) to
+  draw them on the map.
+
+### Virtual position topic vs. a real `/ephemeris/...` data topic
+
+The two are independent and may coexist:
+
+| | `/mviz/objects/<id>/position` (virtual) | `/ephemeris/<id>` (real data topic) |
+|---|---|---|
+| Stored in the file | **no** — derived from snapshots on read | yes, ordinary ROS messages |
+| Sample rate | snapshot rate | whatever you publish |
+| Namespace | reserved `/mviz/` (can never collide with your data) | your own structure |
+| Role | **the object's position** — globe, follow, `obj` row | just another plottable telemetry topic |
+| Must you write it? | never — it exists automatically for every positioned object | optional |
+
+So: the snapshot position is the **single source of truth** for where the
+object is; a real ephemeris topic is optional extra telemetry you may plot
+alongside it.
