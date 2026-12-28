@@ -6,9 +6,9 @@ string name            # e.g. liftoff, staging, SECO
 string kind            # e.g. imported | derived (timeline sublevel)
 string payload_json    # optional JSON payload (objects_deactivated, frame_edges_killed, ...)
 # Optional event location, assigned as one of the two position messages:
-#   position_kind=1 -> `ephemeris` (absolute Cartesian state, schema 2)
+#   position_kind=1 -> `ephemeris` (absolute Cartesian state)
 #   position_kind=2 -> `relative`  (local position in a TF reference frame)
-# position_kind=0 (or a v1 bag without these fields) -> no location.
+# position_kind=0 -> no location.
 uint8 POSITION_NONE = 0
 uint8 POSITION_EPHEMERIS = 1
 uint8 POSITION_RELATIVE = 2
