@@ -441,6 +441,24 @@ def read_bag(path, *, typestore=None) -> dict:
     return rec
 
 
+def _position_segment_key(pkind: int, m) -> tuple:
+    """Identity of a position segment. The position kind and reference frame
+    may change mid-stream (ephemeris cruise -> relative approach -> ephemeris
+    departure, possibly several times); each contiguous run of snapshots with
+    the same identity becomes one segment with its own virtual topic.
+
+    Ephemeris samples are grouped by kind alone: the frame enum and frame_id
+    vary per sample inside a segment and are converted per sample downstream.
+    Relative samples are grouped by their TF edge identity (reference_id,
+    target_id, frame_type, frame_id) — a change of reference parent starts a
+    new segment (a new TF edge active during that segment's window)."""
+    if pkind == POSITION_RELATIVE:
+        r = m.relative
+        return (POSITION_RELATIVE, r.reference_id, r.target_id,
+                int(r.frame_type), r.header.frame_id)
+    return (POSITION_EPHEMERIS,)
+
+
 # ===========================================================================
 # BagReader — the shared LAZY serving reader: the instance the MissionViz
 # app backend loads a bag into and serves the frontend from. Same catalog
@@ -700,23 +718,56 @@ class BagReader:
                 self._error(f"object '{oid}': has geometry but no position (abstract objects "
                             f"are not drawn on the map)")
             if samples:
-                kind = samples[-1][1]
-                ros_type = EPHEMERIS_ROS_TYPE if kind == POSITION_EPHEMERIS else RELATIVE_STATE_ROS_TYPE
-                cols = {n: [] for n in COLUMNS[ros_type]}
+                # The position kind and reference frame may change mid-stream
+                # (ephemeris cruise -> relative approach -> ephemeris departure,
+                # possibly several times). Each contiguous run of snapshots with
+                # the same position identity becomes one SEGMENT with its own
+                # virtual topic; the catalog exposes the segment time series and
+                # the frontend follows the segment active at the playhead.
+                runs: list[dict] = []
                 for t, pkind, m in samples:
-                    if pkind != kind:
-                        self._error(f"object '{oid}' at T+{t:.3f}s: position kind changed "
-                                    f"mid-stream — sample ignored")
-                        continue
-                    self._pack_position_sample(cols, ros_type, t, m)
-                virtual[position_topic(oid)] = {"ros_type": ros_type, "columns": cols,
-                                                "object_id": oid}
-                obj["position_topic"] = position_topic(oid)
-                obj["position_type"] = ("ephemeris" if kind == POSITION_EPHEMERIS
-                                        else "relative_state")
-                obj["position_t_start"] = float(cols["t"][0])
-                obj["position_t_end"] = float(cols["t"][-1])
+                    key = _position_segment_key(pkind, m)
+                    if not runs or runs[-1]["key"] != key:
+                        runs.append({"key": key, "samples": []})
+                    runs[-1]["samples"].append((t, pkind, m))
+                obj["position_segments"] = []
+                for i, run in enumerate(runs):
+                    kind = run["samples"][0][1]
+                    ros_type = (EPHEMERIS_ROS_TYPE if kind == POSITION_EPHEMERIS
+                                else RELATIVE_STATE_ROS_TYPE)
+                    cols = {n: [] for n in COLUMNS[ros_type]}
+                    for t, pkind, m in run["samples"]:
+                        self._pack_position_sample(cols, ros_type, t, m)
+                    path = (position_topic(oid) if i == 0
+                            else f"{position_topic(oid)}/{i + 1}")
+                    virtual[path] = {"ros_type": ros_type, "columns": cols,
+                                     "object_id": oid}
+                    first = run["samples"][0][2]
+                    if kind == POSITION_RELATIVE:
+                        label = ("position" if i == 0 else
+                                 f"position · relative to {first.relative.reference_id}")
+                        seg = {"t0": float(cols["t"][0]), "t1": float(cols["t"][-1]),
+                               "kind": "relative_state", "topic": path, "label": label,
+                               "reference_id": first.relative.reference_id,
+                               "target_id": first.relative.target_id,
+                               "frame_id": first.relative.header.frame_id,
+                               "frame_type": int(first.relative.frame_type)}
+                    else:
+                        label = "position" if i == 0 else f"position #{i + 1}"
+                        seg = {"t0": float(cols["t"][0]), "t1": float(cols["t"][-1]),
+                               "kind": "ephemeris", "topic": path, "label": label,
+                               "frame": int(first.ephemeris.frame),
+                               "frame_id": first.ephemeris.header.frame_id}
+                    obj["position_segments"].append(seg)
+                # The single-value fields describe the FIRST segment (for a
+                # single-segment object this is exactly the previous behavior).
+                first_seg = obj["position_segments"][0]
+                obj["position_topic"] = first_seg["topic"]
+                obj["position_type"] = first_seg["kind"]
+                obj["position_t_start"] = first_seg["t0"]
+                obj["position_t_end"] = first_seg["t1"]
             else:
+                obj["position_segments"] = []
                 obj["position_topic"] = None
                 obj["position_type"] = None
                 obj["position_t_start"] = None
@@ -883,6 +934,7 @@ class BagReader:
                 "position_topic": obj["position_topic"],
                 "position_t_start": obj["position_t_start"],
                 "position_t_end": obj["position_t_end"],
+                "position_segments": obj.get("position_segments", []),
                 "geometry": obj["geometry"],
                 "topics": obj["topics"],
                 "connections": obj["connections"],
@@ -937,13 +989,16 @@ class BagReader:
                     change["ros_type"] = [a["ros_type"], b["ros_type"]]
                     change["kind"] = [a["type"], b["type"]]
                 changed.append(change)
+        def _pos_sig(o):
+            return tuple((s.get("kind"), s.get("reference_id"), s.get("t0"), s.get("t1"))
+                         for s in o.get("position_segments", []))
         changed_objects = [
             {"object": oid,
              "born": [old_o[oid]["born"], new_o[oid]["born"]],
              "died": [old_o[oid]["died"], new_o[oid]["died"]]}
             for oid in sorted(set(old_o) & set(new_o))
-            if (old_o[oid]["born"], old_o[oid]["died"], old_o[oid]["parent"])
-            != (new_o[oid]["born"], new_o[oid]["died"], new_o[oid]["parent"])
+            if (old_o[oid]["born"], old_o[oid]["died"], old_o[oid]["parent"], _pos_sig(old_o[oid]))
+            != (new_o[oid]["born"], new_o[oid]["died"], new_o[oid]["parent"], _pos_sig(new_o[oid]))
         ]
         return {
             "changed": bool(set(old_t) != set(new_t) or changed or changed_objects

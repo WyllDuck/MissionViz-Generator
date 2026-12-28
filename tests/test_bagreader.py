@@ -188,3 +188,101 @@ def test_diff_and_counts(tmp_path):
     assert a.etag("k").endswith("-k")
     a.close()
     b.close()
+
+
+# ---------------------------------------------------------------------------
+# Mid-stream position kind / reference frame changes (ISS approach scenario)
+# ---------------------------------------------------------------------------
+
+def _kind_switch_rec():
+    """A visiting vehicle that switches ephemeris -> relative -> ephemeris,
+    plus a reference-parent change inside the relative phase."""
+    def eph(t, x):
+        return {"t": t, "state": 0, "geometry": None,
+                "position": {"type": "ephemeris", "position": [x, 0.0, 0.0],
+                             "frame": 1, "frame_id": "ecef", "object_id": "visiting_vehicle"}}
+    def rel(t, ref, z):
+        return {"t": t, "state": 0, "geometry": None,
+                "position": {"type": "relative", "reference_id": ref,
+                             "target_id": "visiting_vehicle", "frame_type": 1,
+                             "frame_id": f"{ref}_body", "position": [0.0, 0.0, z],
+                             "velocity": [0.0, 0.0, 0.0], "orientation": [1.0, 0.0, 0.0, 0.0]}}
+    return {
+        "name": "switch", "epoch": EPOCH, "duration_s": 100.0,
+        "events": [], "segments": [],
+        "topics": [],
+        "objects": [
+            {"id": "station", "label": "Station", "parent": None,
+             "samples": [{"t": 0.0, "state": 0, "geometry": None,
+                          "position": {"type": "ephemeris", "position": [6.4e6, 0.0, 0.0],
+                                       "frame": 1, "frame_id": "ecef", "object_id": "station"}}]},
+            {"id": "tug", "label": "Tug", "parent": None,
+             "samples": [{"t": 0.0, "state": 0, "geometry": None,
+                          "position": {"type": "ephemeris", "position": [6.45e6, 0.0, 0.0],
+                                       "frame": 1, "frame_id": "ecef", "object_id": "tug"}}]},
+            {"id": "visiting_vehicle", "label": "Visiting vehicle", "parent": None,
+             "samples": [eph(0.0, 6.5e6),          # cruise (absolute)
+                         rel(40.0, "station", 100.0),   # approach, relative to station
+                         rel(60.0, "station", 10.0),
+                         rel(70.0, "tug", 5.0),         # reference parent changes mid-stream
+                         eph(90.0, 6.6e6)]},            # departure (absolute again)
+        ],
+    }
+
+
+def test_position_kind_switching_segments(tmp_path):
+    bag = BagReader(write(tmp_path, _kind_switch_rec(), "switch.bag"))
+    assert bag.catalog["parse_errors"] == []  # kind switches are legal now
+    vv = next(o for o in bag.catalog["objects"] if o["id"] == "visiting_vehicle")
+    segs = vv["position_segments"]
+    assert [s["kind"] for s in segs] == ["ephemeris", "relative_state", "relative_state", "ephemeris"]
+    assert [s["topic"] for s in segs] == [
+        "/mviz/objects/visiting_vehicle/position",
+        "/mviz/objects/visiting_vehicle/position/2",
+        "/mviz/objects/visiting_vehicle/position/3",
+        "/mviz/objects/visiting_vehicle/position/4",
+    ]
+    assert segs[1]["reference_id"] == "station" and segs[2]["reference_id"] == "tug"
+    assert (segs[1]["t0"], segs[1]["t1"]) == (40.0, 60.0)
+    # single-value fields describe the first segment
+    assert vv["position_type"] == "ephemeris"
+    assert vv["position_topic"] == "/mviz/objects/visiting_vehicle/position"
+    # every snapshot is served, each segment with its own message type
+    counts = []
+    for s in segs:
+        w = bag.read_window(s["topic"], 0.0, 100.0, 0)
+        counts.append(w["count"])
+        want = ("missionviz_msgs/EphemerisSample" if s["kind"] == "ephemeris"
+                else "missionviz_msgs/RelativeState")
+        assert w["ros_type"] == want
+    assert counts == [1, 2, 1, 1] and sum(counts) == 5  # all 5 snapshots served
+    bag.close()
+
+
+def test_kind_switch_roundtrip_byte_identical(tmp_path):
+    """The import API preserves per-sample kinds; re-writing reproduces the bag."""
+    from missionviz import read_bag
+    path = write(tmp_path, _kind_switch_rec(), "switch.bag")
+    d = read_bag(path)
+    kinds = [(s["t"], (s["position"] or {}).get("type"))
+             for s in d["objects"][2]["samples"]]
+    assert [k for _, k in kinds] == ["ephemeris", "relative", "relative", "relative", "ephemeris"]
+    out = tmp_path / "switch2.bag"
+    write_bag(out, d)
+    assert out.read_bytes() == path.read_bytes()
+
+
+def test_diff_detects_position_mode_change(tmp_path):
+    a = BagReader(write(tmp_path, base_rec(), "a.bag"))
+    rec = base_rec()
+    rec["objects"][0]["samples"].append(
+        {"t": 50.0, "state": 0, "geometry": None,
+         "position": {"type": "relative", "reference_id": "ground", "target_id": "vehicle",
+                      "frame_type": 1, "frame_id": "ground_body", "position": [0.0, 0.0, 1.0],
+                      "velocity": [0.0, 0.0, 0.0], "orientation": [1.0, 0.0, 0.0, 0.0]}})
+    b = BagReader(write(tmp_path, rec, "b.bag"))
+    d = a.diff(b)
+    assert d["changed"] is True
+    assert [c["object"] for c in d["changed_objects"]] == ["vehicle"]
+    a.close()
+    b.close()
