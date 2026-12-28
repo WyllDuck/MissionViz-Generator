@@ -22,7 +22,7 @@ flowchart LR
         treat["inspect · modify · treat<br/>the information"]
         rb --> treat
     end
-    bag[("`.bag` file<br/>one recording")]
+    bag[(".bag file<br/>one recording")]
     tr -->|"writes"| bag
     bag -->|"reads"| rb
     treat -->|"generate() again"| tr
