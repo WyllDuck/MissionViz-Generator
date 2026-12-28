@@ -85,5 +85,6 @@ rostopic echo  -b recording.bag /mviz/objects
 ```
 
 The MissionViz app reads the same file through the pure-Python `rosbags`
-library — see [Current status and lifecycle](06-current-status.md) for how the
-reader treats the format.
+library — the shared reader lives in `missionviz/reader.py` (see
+[Generating with the module](07-generating-with-the-module.md) for the
+read-back API).

@@ -114,8 +114,7 @@ rec.generate("my-launch-v2.bag")            # re-generate
 - **Error policy on import**: user errors found inside an otherwise valid bag
   are reported as plain-text lines in the returned dict's **`parse_errors`**
   list and the offending information is **ignored, never corrected** — the
-  same policy as the app's Console tab (see
-  [Current status](06-current-status.md)). Clean bags carry no `parse_errors`
+  same policy as the app's Console tab. Clean bags carry no `parse_errors`
   key. Note that re-generating an imported recording runs the orchestrator
   rules again, so anything the rules forbid fails loudly at `generate()`.
 
@@ -144,4 +143,3 @@ recording.
 - [Anatomy of a recording](01-anatomy-of-a-recording.md) — what ends up inside the file
 - [Objects](02-objects.md) — snapshots, trees, states, geometry, connections
 - [Data topics](03-data-topics.md) — kinds, series columns, constants, `interp`
-- [Current status and lifecycle](06-current-status.md) — guards, error policy, where recordings live

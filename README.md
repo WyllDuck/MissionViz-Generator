@@ -80,5 +80,5 @@ recording.bag
 | `cases/launch/invented-ascent-multipart.bag` | full demo: 13 objects, 62 topics, 13 events, 7 segments, 6000 s — the app's default recording |
 | `cases/launch/small-launch-example.bag` | the notebook's small example: 4 objects, 7 topics, 5 events, 600 s |
 
-Regenerate either with `python cases/launch/make_bag.py` (full demo) or by
-running the notebook — details in [docs/06-current-status.md](docs/06-current-status.md).
+Regenerate either with `python cases/launch/make_bag.py` (full demo;
+`MVIZ_BAG_OUT` overrides the output path) or by running the notebook.
