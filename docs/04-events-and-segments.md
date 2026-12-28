@@ -24,7 +24,7 @@ One `missionviz_msgs/Event` message per event:
 | Key | Effect |
 |---|---|
 | `frame_edges_killed` | list of `body:<child>-><parent>` edges whose TF link is **killed** from this event on (e.g. staging at 152 s kills `booster→vehicle`). The recorded relative measurements stay valid — only the edge becomes inactive. |
-| `objects_deactivated` / `parts_died` | informational: which objects die at this event (the object snapshots themselves carry the actual `state`). |
+| `objects_deactivated` | informational: which objects deactivate at this event (the object snapshots themselves carry the actual `state`). |
 
 ### Located events
 

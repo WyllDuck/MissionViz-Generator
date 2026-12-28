@@ -4,7 +4,7 @@ std_msgs/Header header # header.stamp = event time (absolute)
 float64 t              # s since recording epoch (convenience copy)
 string name            # e.g. liftoff, staging, SECO
 string kind            # e.g. imported | derived (timeline sublevel)
-string payload_json    # optional JSON payload (parts_died, frame_edges_killed, ...)
+string payload_json    # optional JSON payload (objects_deactivated, frame_edges_killed, ...)
 # Optional event location, assigned as one of the two position messages:
 #   position_kind=1 -> `ephemeris` (absolute Cartesian state, schema 2)
 #   position_kind=2 -> `relative`  (local position in a TF reference frame)

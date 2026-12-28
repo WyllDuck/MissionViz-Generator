@@ -969,12 +969,12 @@ def build_demo_recording() -> dict:
         {"t": t_sep, "name": "kick-separation", "kind": "imported",
          "payload": {"frame_edges_killed": ["body:kick_stage->vehicle"]}},
         {"t": round(t_impact_f, 1), "name": "fairing-impact", "kind": "derived",
-         "payload": {"parts_died": ["fairing_a", "fairing_b"]},
+         "payload": {"objects_deactivated": ["fairing_a", "fairing_b"]},
          "position": {"type": "relative", "reference_id": PARENT_ID, "target_id": "fairing_a",
                       "frame_type": 1, "position": [float(x) for x in p_rel_fair],
                       "orientation": [1.0, 0.0, 0.0, 0.0], "frame_id": "vehicle_body"}},
         {"t": round(t_impact_b, 1), "name": "booster-impact", "kind": "derived",
-         "payload": {"parts_died": ["booster"]},
+         "payload": {"objects_deactivated": ["booster"]},
          "position": eph_at(float(lat[i_hit]), float(b_lon[i_hit]), 0.0)},
     ]
     events.sort(key=lambda e: e["t"])
