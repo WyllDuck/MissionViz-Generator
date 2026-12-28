@@ -43,6 +43,73 @@ Every data topic is declared once in the latched `/mviz/meta` catalog, inside
 | `interp` | `""` or `"step"` — sparse topics sample only on change |
 | `max_points` | server-side decimation cap for this topic (`0` = the default, 2000) |
 
+## Constants vs regular topics
+
+A **constant is not a separate kind of topic** — it is a regular data topic
+whose catalog entry declares `const = true`. The distinction is **declared
+metadata, never inferred from the data**: the reader does not look at the
+samples to decide whether a topic is constant (a one-sample topic *without*
+the flag is treated as an ordinary short-lived topic).
+
+By convention a constant topic carries **exactly one sample** and is usually
+flagged `interp = "step"` as well, while its `[t_start, t_end]` window can
+still span the whole recording — the single value is held for the entire
+window:
+
+```text
+regular topic:                    const topic (declared const=true):
+  t:  ••••••••••••••••••••          t:  •
+  v:  varies over time              v:  one value, held for [t_start, t_end]
+  catalog: const=false              catalog: const=true, interp="step"
+```
+
+- **Matrix constants** (`/aero/vehicle/Cd`, `/aero/vehicle/Cm`) use the same
+  mechanism with `kind = "matrix"`: one sample whose value is the nested
+  row-major matrix plus row/column labels.
+- `const` and `interp = "step"` are **independent flags** — they are usually
+  set together for constants, but a step topic can have many samples (values
+  that change occasionally), and the app treats both the same way when
+  sampling (see below).
+
+How the app uses the flag:
+
+| Where | Behavior for `const` topics |
+|---|---|
+| Timeline row | gray **45° zebra stripe** across the lane + a `const` tag next to the name |
+| Value readouts (pins, HUD) | **hold the last value** (last sample ≤ t) — same as step topics; regular topics use the *nearest* sample |
+| 2D plots | drawn as a **step line** (`stepped: "before"`), like step topics |
+| Row tooltip | shows "· constant" |
+
+## The `interp` flag — values in use today
+
+`TopicInfo.interp` is a free-form string; the format definition documents
+`"" | "step"`, but nothing validates the value set — the writer passes it
+through and the reader only special-cases `"step"`. Three values appear in
+practice today:
+
+| Value | Where it is used | Behavior today |
+|---|---|---|
+| `""` (empty, default) | most topics (ephemeris, attitude, most scalars) | regular topic: nearest-sample readouts, normal line in plots |
+| `"step"` | sparse/step-held topics — demo helpers (`const_topic`, `matrix_const_topic`, `text_topic`, `step_topic`), notebook `mode` and booster thrust | **hold last value** at read time (last sample ≤ t); **step line** in 2D plots; tooltip "· step (sparse samples)" |
+| `"linear"` | notebook scalar topics (altitude, speed, link quality) | **no distinct behavior** — falls into the default branch, i.e. identical to `""` today (nearest sample, normal line). Not documented in `TopicInfo.msg`. |
+
+Consumers of the flag, completely:
+
+| Consumer | Uses `interp` for |
+|---|---|
+| Value readouts (`state.js` `sampleIndexAt`) | `step`/`const` → hold last sample ≤ t; anything else → nearest sample |
+| 2D plot curves (`plot2d.js`) | `step`/`const` → Chart.js `stepped: "before"` (step line); else normal line (`tension: 0.1`) |
+| Timeline tooltip | shows "· step (sparse samples)" |
+| Server catalog + decimation | pass-through only — decimation is a uniform stride, **not** interp-aware |
+| `missionviz` module | stored on `DataTopic`, passed to the catalog; **no validation** of the value set |
+
+**Open points for the format (preliminary):** `"linear"` is used by the
+notebook but is currently a no-op alias of `""`; and no rule enforces
+"`const` ⇒ exactly one sample". Both are candidates to settle when the format
+is next revised — e.g. document `"linear"` as an explicit alias, define real
+additional interpolation modes, and/or validate the value set in the
+generation rules.
+
 ## Lifetimes and sparsity
 
 ```text

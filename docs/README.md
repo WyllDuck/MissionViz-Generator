@@ -31,7 +31,7 @@ tree — comes out of the topics stored in that one file.
 |---|---|---|
 | 1 | [Anatomy of a recording](01-anatomy-of-a-recording.md) | The topic layout inside the file: the reserved `/mviz/` namespace vs your own data topics, and what each reserved topic carries |
 | 2 | [Objects](02-objects.md) | The object model: snapshots, the object tree vs the position/TF tree, alive/dead states, abstract vs real objects, positions, geometry, and topic connections |
-| 3 | [Data topics](03-data-topics.md) | Free-form topic paths, the kind → ROS message type table, series columns, and catalog metadata (lifetime, units, decimation) |
+| 3 | [Data topics](03-data-topics.md) | Free-form topic paths, the kind → ROS message type table, series columns, catalog metadata, **constants vs regular topics**, and the `interp` flag (values in use and consumers) |
 | 4 | [Events and segments](04-events-and-segments.md) | Timeline markers: events (with kinds, payloads, optional locations) and segments (named mission phases) |
 | 5 | [Time, frames and encoding](05-time-frames-encoding.md) | Epoch and `t`, absolute message stamps, reference frames, quaternion order, and the binary wire encoding the app uses to read series |
 | 6 | [Current status and lifecycle](06-current-status.md) | Version status, how the reader treats errors, how recordings are produced, and where the example recordings live |
