@@ -32,7 +32,7 @@ flowchart LR
 
 | Class | What it is |
 |---|---|
-| `Recording(name, epoch, duration_s)` | the whole recording; `add_event` / `add_segment` / `add_topic` / `add_object`, then `generate(path)` |
+| `Recording(name, epoch, duration_s)` | the whole recording; `add_event` / `add_event_at` (absolute time) / `add_segment` / `add_topic` / `add_object`, then `generate(path)` |
 | `MissionObject(id, label, parent)` | an object: `add_snapshot(t, position, geometry, state, ...)` builds its time series; `set_topics` / `connect` / `disconnect` record its **time-varying topic subscriptions** |
 | `DataTopic(path, kind, series, ...)` | a free-form data topic under its own structure; `kind` selects the message type (see [Data topics](03-data-topics.md)) |
 | `Event(t, name, kind, position)` / `Segment(name, t_start, t_end)` | timeline markers (see [Events and segments](04-events-and-segments.md)) |
@@ -155,6 +155,26 @@ Events can carry either position message — here the staging event is located
 ```python
 rec.add_event(Event(150.0, "staging", "configuration",
                     position=RelativePosition("vehicle", "booster", (10.0, 0.0, 0.0))))
+```
+
+### An event at an absolute time
+
+Instead of counting seconds from the recording start, give the event's
+**absolute time** — `add_event_at` computes `t` against the recording epoch
+and creates the same message `add_event(Event(t, ...))` would:
+
+```python
+rec.add_event_at("2026-03-01T14:05:00Z", "max-q", "derived")   # t = 300 s
+```
+
+`add_event_at` accepts ISO-8601 strings (UTC offsets like `+02:00` work) or
+`datetime` objects (naive ones are read as UTC). The underlying helper is
+exported too, for any `t` you need to compute yourself:
+
+```python
+from missionviz import t_from_absolute
+
+t = t_from_absolute("2026-03-01T14:05:00Z", rec.epoch)   # -> 300.0
 ```
 
 ### A mesh geometry

@@ -117,6 +117,10 @@ Example (a located event):
 ```
 
 Model class: `Event(520.0, "SECO", "imported", position=EphemerisPosition((6.6e6, 0.0, 0.0), object_id="vehicle"))`.
+To place an event by **absolute time** instead of `t`, use
+`Recording.add_event_at(absolute, name, kind, position)` or the exported
+helper `t_from_absolute(absolute, epoch)` — both compute `t` as seconds
+since the recording epoch (see [Generating with the module](07-generating-with-the-module.md#an-event-at-an-absolute-time)).
 
 ## `Object` — object snapshots
 

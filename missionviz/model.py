@@ -17,12 +17,33 @@ translator's `write_bag()` consumes.
 """
 
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 from enum import IntEnum
 import math
 
 from missionviz_msgs.bagio import (STATE_ACTIVE, STATE_DEACTIVATED,
                                    POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE,
                                    MARKER_TYPES, normalize_path)
+from missionviz_msgs.types import epoch_to_ns
+
+
+def t_from_absolute(absolute, epoch) -> float:
+    """Seconds since `epoch` for an absolute time.
+
+    `absolute` is an ISO-8601 string (e.g. "2026-03-01T14:05:00Z"; UTC
+    offsets like "+02:00" are accepted) or a `datetime` (naive datetimes
+    are read as UTC); `epoch` is the recording epoch in the same forms.
+    The result is float seconds and may be negative or fractional —
+    useful to place events (or any `t`) by absolute time instead of
+    counting seconds from the recording start.
+    """
+    def _ns(value) -> int:
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+            return int(value.timestamp() * 1e9)
+        return epoch_to_ns(str(value))
+    return (_ns(absolute) - _ns(epoch)) / 1e9
 
 
 # ---------------------------------------------------------------------------
@@ -550,6 +571,17 @@ class Recording:
     def add_event(self, event: Event) -> Event:
         self.events.append(event)
         return event
+
+    def add_event_at(self, absolute, name, kind="", position=None) -> Event:
+        """Add an event given its ABSOLUTE time instead of `t`.
+
+        `absolute` is an ISO-8601 string (e.g. "2026-03-01T14:05:00Z") or a
+        `datetime`; `t` is computed as seconds since this recording's epoch
+        (see `t_from_absolute`), and the event message is created with that
+        `t` — the same message `add_event(Event(t, ...))` would produce.
+        """
+        return self.add_event(Event(t_from_absolute(absolute, self.epoch), name, kind,
+                                    position=position))
 
     def add_segment(self, segment: Segment) -> Segment:
         self.segments.append(segment)

@@ -42,7 +42,7 @@ from .model import (Recording, MissionObject, Snapshot, DataTopic, Event, Segmen
                     Recordable, State, PositionKind,
                     Position, NoPosition, EphemerisPosition, RelativePosition,
                     Geometry, PrimitiveGeometry, MeshGeometry,
-                    position_from_dict, geometry_from_dict)
+                    position_from_dict, geometry_from_dict, t_from_absolute)
 from .rules import (Rule, Violation, ReservedNamespaceRule, PositionRule,
                     ObjectTreeRule, ConnectionRule, GeometryRule, StateRule,
                     LifecycleRule)
@@ -56,7 +56,7 @@ __all__ = [
     "Recordable", "State", "PositionKind",
     "Position", "NoPosition", "EphemerisPosition", "RelativePosition",
     "Geometry", "PrimitiveGeometry", "MeshGeometry",
-    "position_from_dict", "geometry_from_dict",
+    "position_from_dict", "geometry_from_dict", "t_from_absolute",
     # rules + orchestrator
     "Rule", "Violation", "ReservedNamespaceRule", "PositionRule", "ObjectTreeRule",
     "ConnectionRule", "GeometryRule", "StateRule", "LifecycleRule",
