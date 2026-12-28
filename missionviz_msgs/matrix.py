@@ -12,54 +12,17 @@ message type or numeric payload::
     dim[1].label = "mviz-column-labels:[\"x\",\"y\",\"z\"]"
 
 Other ROS consumers can ignore those strings and read the matrix normally.
+
+This module keeps the convention constants and the reader-side decode
+(`matrix_from_message`); the writer-side encoder (`matrix_fields`) lives with
+the rosbag-writing code in `missionviz/translator/rosbag.py`.
 """
 
 import json
 
-import numpy as np
-
 MATRIX_ROS_TYPE = "std_msgs/Float64MultiArray"
 ROW_LABEL_PREFIX = "mviz-row-labels:"
 COLUMN_LABEL_PREFIX = "mviz-column-labels:"
-
-
-def _labels(values, count, name):
-    if values is None:
-        return []
-    out = [str(v) for v in values]
-    if out and len(out) != count:
-        raise ValueError(f"matrix {name} has {len(out)} labels, expected {count}")
-    return out
-
-
-def _dimension_label(prefix, labels, fallback):
-    if not labels:
-        return fallback
-    return prefix + json.dumps(labels, ensure_ascii=False, separators=(",", ":"))
-
-
-def matrix_fields(matrix, row_labels=None, column_labels=None) -> dict:
-    """Build plain fields for one rectangular 2-D Float64MultiArray message."""
-    values = np.asarray(matrix, dtype=float)
-    if values.ndim != 2:
-        raise ValueError(f"matrix value must be two-dimensional, got shape {values.shape}")
-    rows, cols = values.shape
-    if rows < 1 or cols < 1:
-        raise ValueError("matrix value must have at least one row and one column")
-    rows_names = _labels(row_labels, rows, "row_labels")
-    cols_names = _labels(column_labels, cols, "column_labels")
-    return {
-        "layout": {
-            "dim": [
-                {"label": _dimension_label(ROW_LABEL_PREFIX, rows_names, "rows"),
-                 "size": rows, "stride": rows * cols},
-                {"label": _dimension_label(COLUMN_LABEL_PREFIX, cols_names, "columns"),
-                 "size": cols, "stride": cols},
-            ],
-            "data_offset": 0,
-        },
-        "data": values.reshape(-1).tolist(),
-    }
 
 
 def _dimension_labels(dim, prefix: str, count: int) -> list[str]:

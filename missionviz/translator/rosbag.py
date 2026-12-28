@@ -2,7 +2,10 @@
 
 Part of the missionviz module's translator/ subfolder (the rosbag-writing
 code); the message definitions it serializes live in missionviz_msgs
-(msg/ + types.py + matrix.py).
+(msg/ + types.py + matrix.py). The writer-side helpers — ROS1↔in-code type
+name conversion (cdr/ros1) and the Float64MultiArray field encoder
+(matrix_fields) — live in this module; missionviz_msgs keeps the definitions
+and the reader-side decode.
 
     from missionviz.translator import Rosbag
 
@@ -29,17 +32,30 @@ code); the message definitions it serializes live in missionviz_msgs
   partially written file.
 """
 
+import json
 import os
 from pathlib import Path
 
 import numpy as np
 from rosbags.rosbag1 import Writer
 from rosbags.typesys.base import Nodetype
+from rosbags.typesys.msg import normalize_msgtype, denormalize_msgtype
 
-from missionviz_msgs.types import get_typestore, cdr, ros1, epoch_to_ns
-from missionviz_msgs.matrix import MATRIX_ROS_TYPE, matrix_fields
+from missionviz_msgs.types import get_typestore, epoch_to_ns
+from missionviz_msgs.matrix import (MATRIX_ROS_TYPE, ROW_LABEL_PREFIX,
+                                    COLUMN_LABEL_PREFIX)
 
-__all__ = ["Rosbag", "build_msg"]
+__all__ = ["Rosbag", "build_msg", "matrix_fields", "cdr", "ros1"]
+
+
+def cdr(name: str) -> str:
+    """'std_msgs/Float64' -> 'std_msgs/msg/Float64' (in-code name)."""
+    return normalize_msgtype(name)
+
+
+def ros1(name: str) -> str:
+    """'std_msgs/msg/Float64' -> 'std_msgs/Float64' (on-disk name)."""
+    return denormalize_msgtype(name)
 
 
 _NP_DTYPE = {"float64": np.float64, "float32": np.float32, "int8": np.int8, "uint8": np.uint8,
@@ -107,6 +123,49 @@ def build_msg(ts, msg_type, fields: dict):
         else:
             kwargs[name] = _default(ts, nt, arg)
     return cls(**kwargs)
+
+
+def _labels(values, count, name):
+    if values is None:
+        return []
+    out = [str(v) for v in values]
+    if out and len(out) != count:
+        raise ValueError(f"matrix {name} has {len(out)} labels, expected {count}")
+    return out
+
+
+def _dimension_label(prefix, labels, fallback):
+    if not labels:
+        return fallback
+    return prefix + json.dumps(labels, ensure_ascii=False, separators=(",", ":"))
+
+
+def matrix_fields(matrix, row_labels=None, column_labels=None) -> dict:
+    """Build plain fields for one rectangular 2-D Float64MultiArray message.
+
+    Writer-side encoder of the matrix label convention (the constants and the
+    reader-side decode live in missionviz_msgs/matrix.py).
+    """
+    values = np.asarray(matrix, dtype=float)
+    if values.ndim != 2:
+        raise ValueError(f"matrix value must be two-dimensional, got shape {values.shape}")
+    rows, cols = values.shape
+    if rows < 1 or cols < 1:
+        raise ValueError("matrix value must have at least one row and one column")
+    rows_names = _labels(row_labels, rows, "row_labels")
+    cols_names = _labels(column_labels, cols, "column_labels")
+    return {
+        "layout": {
+            "dim": [
+                {"label": _dimension_label(ROW_LABEL_PREFIX, rows_names, "rows"),
+                 "size": rows, "stride": rows * cols},
+                {"label": _dimension_label(COLUMN_LABEL_PREFIX, cols_names, "columns"),
+                 "size": cols, "stride": cols},
+            ],
+            "data_offset": 0,
+        },
+        "data": values.reshape(-1).tolist(),
+    }
 
 
 def _metadata_column(columns, name, n, default=0, *, string=False):

@@ -16,13 +16,14 @@ MissionViz-Generator/
 │   ├── model.py                 #   data classes (Recording, MissionObject, ...)
 │   ├── rules.py                 #   rule checks policed before writing
 │   ├── orchestrator.py          #   validates rules, then calls the translator
-│   └── translator/              #   the rosbag-writing code
-│       ├── rosbag.py            #     append-style .bag builder
-│       └── bagio.py             #     recording-dict -> .bag writer
+│   └── translator/              #   the rosbag-writing code (ALL of it)
+│       ├── rosbag.py            #     append-style .bag builder + writer-side
+│       │                        #       helpers (build_msg, matrix_fields, cdr/ros1)
+│       └── bagio.py             #     recording-dict -> .bag writer + field builders
 ├── missionviz_msgs/             # the message DEFINITIONS (the format itself)
 │   ├── msg/*.msg                #   RecordingMeta, Object, Event, TopicInfo, ...
 │   ├── types.py                 #   rosbags TypeStore registration
-│   ├── matrix.py                #   matrix topic adapter
+│   ├── matrix.py                #   matrix label convention + reader-side decode
 │   └── bagio.py                 #   shared constants (topic paths, states, kinds)
 ├── cases/launch/                # example recordings
 │   ├── make_bag.py              #   regenerate the full demo recording

@@ -3,8 +3,10 @@
 DEFINITIONS SIDE of the missionviz_msgs package (shared by readers and writers).
 
 rosbags names types ROS2-style internally ("std_msgs/msg/Float64"); on disk in
-a ROS1 bag they are stored ROS1-style ("std_msgs/Float64"). Use `cdr()` /
-`ros1()` to convert between the two namings.
+a ROS1 bag they are stored ROS1-style ("std_msgs/Float64"). Convert between
+the two namings with rosbags' `normalize_msgtype` / `denormalize_msgtype`
+(the writer's shorthand wrappers `cdr` / `ros1` live with the rosbag-writing
+code in `missionviz/translator/rosbag.py`).
 
 Call `get_typestore()` everywhere (bag writer, server reader, tests) so the
 custom messages resolve exactly like the standard ROS1 ones.
@@ -14,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from rosbags.typesys import Stores, get_typestore as _rosbags_typestore, get_types_from_msg
-from rosbags.typesys.msg import normalize_msgtype, denormalize_msgtype
+from rosbags.typesys.msg import normalize_msgtype
 
 MSG_DIR = Path(__file__).resolve().parent / "msg"
 
@@ -24,21 +26,11 @@ MSG_NAMES = ("Segment", "TopicInfo", "EphemerisSample", "RelativeState",
              "Event", "Object", "TopicList", "RecordingMeta")
 
 
-def cdr(name: str) -> str:
-    """'std_msgs/Float64' -> 'std_msgs/msg/Float64' (in-code name)."""
-    return normalize_msgtype(name)
-
-
-def ros1(name: str) -> str:
-    """'std_msgs/msg/Float64' -> 'std_msgs/Float64' (on-disk name)."""
-    return denormalize_msgtype(name)
-
-
 def register_msgs(typestore) -> None:
     """Register every msg/*.msg into an existing rosbags TypeStore."""
     for name in MSG_NAMES:
         text = (MSG_DIR / f"{name}.msg").read_text()
-        typestore.register(get_types_from_msg(text, cdr(f"missionviz_msgs/{name}")))
+        typestore.register(get_types_from_msg(text, normalize_msgtype(f"missionviz_msgs/{name}")))
 
 
 def get_typestore():
