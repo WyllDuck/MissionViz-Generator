@@ -18,10 +18,70 @@ translator's `write_bag()` consumes.
 
 from abc import ABC, abstractmethod
 from enum import IntEnum
+import math
 
 from missionviz_msgs.bagio import (STATE_ACTIVE, STATE_DEACTIVATED,
                                    POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE,
                                    normalize_path)
+
+
+# ---------------------------------------------------------------------------
+# Attitude helpers — quaternions are [w, x, y, z] everywhere in this module
+# ---------------------------------------------------------------------------
+
+def quaternion_multiply(a, b):
+    """Hamilton product a ⊗ b of [w,x,y,z] quaternions (apply b, then a).
+
+    Matches Cesium.Quaternion.multiply(a, b) — the composition the app's
+    globe uses (e.g. ENU frame ⊗ body-in-ENU attitude).
+    """
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return (
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+    )
+
+
+def enu_to_ecef_quaternion(lat_deg, lon_deg):
+    """[w,x,y,z] orientation of the local ENU frame with respect to ECEF at
+    the geodetic position (lat_deg, lon_deg) — what
+    Cesium.Transforms.headingPitchRollQuaternion(position, HPR(0,0,0))
+    returns (verified numerically against Cesium).
+
+    Use it to build an EphemerisSample.orientation (body frame relative to
+    `frame`) from a body-in-ENU attitude, the convention of /attitude/<id>
+    quaternion topics:
+        q_ecef = quaternion_multiply(enu_to_ecef_quaternion(lat, lon), q_body_enu)
+    """
+    lat, lon = math.radians(lat_deg), math.radians(lon_deg)
+    sl, cl = math.sin(lat), math.cos(lat)
+    so, co = math.sin(lon), math.cos(lon)
+    # Rows of the ECEF->ENU rotation: East, North, Up unit vectors in ECEF.
+    r = ((-so, co, 0.0), (-sl * co, -sl * so, cl), (cl * co, cl * so, sl))
+    # Orientation of the ENU frame in ECEF = quaternion of the transpose.
+    m = tuple(tuple(r[j][i] for j in range(3)) for i in range(3))
+    t = m[0][0] + m[1][1] + m[2][2]
+    if t > 0:
+        s = math.sqrt(t + 1.0) * 2.0
+        q = (0.25 * s, (m[2][1] - m[1][2]) / s,
+             (m[0][2] - m[2][0]) / s, (m[1][0] - m[0][1]) / s)
+    elif m[0][0] > m[1][1] and m[0][0] > m[2][2]:
+        s = math.sqrt(1.0 + m[0][0] - m[1][1] - m[2][2]) * 2.0
+        q = ((m[2][1] - m[1][2]) / s, 0.25 * s,
+             (m[0][1] + m[1][0]) / s, (m[0][2] + m[2][0]) / s)
+    elif m[1][1] > m[2][2]:
+        s = math.sqrt(1.0 + m[1][1] - m[0][0] - m[2][2]) * 2.0
+        q = ((m[0][2] - m[2][0]) / s, (m[0][1] + m[1][0]) / s,
+             0.25 * s, (m[1][2] + m[2][1]) / s)
+    else:
+        s = math.sqrt(1.0 + m[2][2] - m[0][0] - m[1][1]) * 2.0
+        q = ((m[1][0] - m[0][1]) / s, (m[0][2] + m[2][0]) / s,
+             (m[1][2] + m[2][1]) / s, 0.25 * s)
+    n = math.sqrt(sum(v * v for v in q))
+    return tuple(v / n for v in q)
 
 
 class State(IntEnum):
@@ -62,16 +122,27 @@ class NoPosition(Position):
 
 
 class EphemerisPosition(Position):
-    """Absolute Cartesian state (missionviz_msgs/EphemerisSample)."""
+    """Absolute Cartesian state (missionviz_msgs/EphemerisSample).
+
+    `orientation` is the attitude of the object's body frame relative to
+    `frame` (ECEF/ICRF/TEME — the same frame as the position vectors), as
+    [w, x, y, z]; identity when not supplied. `angular_velocity` (rad/s) and
+    `covariance` (row-major 6x6) mirror RelativeState's attitude fields.
+    """
 
     kind = PositionKind.EPHEMERIS
 
     def __init__(self, position, velocity=(0.0, 0.0, 0.0), acceleration=(0.0, 0.0, 0.0),
-                 *, frame=1, time_system=0, center_body="EARTH", frame_id="ecef",
-                 object_id="", propagator=""):
+                 orientation=(1.0, 0.0, 0.0, 0.0), angular_velocity=(0.0, 0.0, 0.0),
+                 covariance=None, *, frame=1, time_system=0, center_body="EARTH",
+                 frame_id="ecef", object_id="", propagator=""):
         self.position = tuple(float(v) for v in position)
         self.velocity = tuple(float(v) for v in velocity)
         self.acceleration = tuple(float(v) for v in acceleration)
+        self.orientation = tuple(float(v) for v in orientation)  # [w, x, y, z]
+        self.angular_velocity = tuple(float(v) for v in angular_velocity)
+        self.covariance = tuple(float(v) for v in (covariance if covariance is not None
+                                                   else [0.0] * 36))
         self.frame = int(frame)
         self.time_system = int(time_system)
         self.center_body = center_body
@@ -84,6 +155,9 @@ class EphemerisPosition(Position):
              "position": list(self.position),
              "velocity": list(self.velocity),
              "acceleration": list(self.acceleration),
+             "orientation": list(self.orientation),
+             "angular_velocity": list(self.angular_velocity),
+             "covariance": list(self.covariance),
              "frame": self.frame, "time_system": self.time_system,
              "center_body": self.center_body, "frame_id": self.frame_id,
              "object_id": self.object_id}

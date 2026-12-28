@@ -442,36 +442,42 @@ def gradient_or_zeros(arr, tg):
     return np.gradient(arr, np.asarray(tg, dtype=float), axis=0)
 
 
-def ephemeris_topic(part_id, tg, pos_ecef, t_start, t_end, max_points=4000):
+def ephemeris_topic(part_id, tg, pos_ecef, t_start, t_end, max_points=4000, Q=None):
     """Absolute ephemeris topic (missionviz_msgs/EphemerisSample).
 
     position is Nx3 ECEF m; velocity/acceleration (Nx3) come from numpy
-    gradient on the sample time grid (zeros for single-sample topics). Scalar
-    metadata — frame=1 (FRAME_ECEF), time_system=0 (TIME_UTC), center_body,
-    propagator, object_id, frame_id — is broadcast by append_series.
-    max_points bounds browser LOD only; the bag keeps every sample.
+    gradient on the sample time grid (zeros for single-sample topics). Q is
+    the optional absolute attitude (Nx4 [w,x,y,z], body frame in ECEF) embedded
+    as EphemerisSample.orientation. Scalar metadata — frame=1 (FRAME_ECEF),
+    time_system=0 (TIME_UTC), center_body, propagator, object_id, frame_id —
+    is broadcast by append_series. max_points bounds browser LOD only; the
+    bag keeps every sample.
     """
     tg = np.asarray(tg, dtype=float)
     pos = np.asarray(pos_ecef, dtype=float).reshape(len(tg), 3)
     vel = gradient_or_zeros(pos, tg)
     acc = gradient_or_zeros(vel, tg)
+    series = {
+        "t": rnd6(tg),
+        "position": rnd6(pos),
+        "velocity": rnd6(vel),
+        "acceleration": rnd6(acc),
+        "frame": 1,                # FRAME_ECEF
+        "time_system": 0,          # TIME_UTC
+        "center_body": "EARTH",
+        "propagator": EPHEMERIS_PROPAGATOR,
+        "object_id": part_id,
+        "frame_id": "ecef",
+    }
+    if Q is not None:
+        series["orientation"] = np.round(
+            qnormalize_vec(np.asarray(Q, dtype=float).reshape(len(tg), 4)), 9)
     return {
         "name": "ephemeris", "type": "ephemeris",
         "units": ["m", "m/s", "m/s^2"], "frame": "ECEF",
         "t_start": float(t_start), "t_end": float(t_end),
         "max_points": int(max_points),
-        "series": {
-            "t": rnd6(tg),
-            "position": rnd6(pos),
-            "velocity": rnd6(vel),
-            "acceleration": rnd6(acc),
-            "frame": 1,                # FRAME_ECEF
-            "time_system": 0,          # TIME_UTC
-            "center_body": "EARTH",
-            "propagator": EPHEMERIS_PROPAGATOR,
-            "object_id": part_id,
-            "frame_id": "ecef",
-        },
+        "series": series,
     }
 
 
@@ -689,7 +695,7 @@ def _build_legacy_demo_recording() -> dict:
         la, lo, _ = ecef_to_lla_vec(P_adj)
         Q_child = qnormalize_vec(qmul_vec(enu_to_ecef_quat(la, lo),
                                           np.asarray(q_legacy_enu, dtype=float)))
-        eph = ephemeris_topic(part_id, tg, P_adj, t_start, t_end)
+        eph = ephemeris_topic(part_id, tg, P_adj, t_start, t_end, Q=Q_child)
         # Relative state in the parent body frame, from the ADJUSTED absolute
         # trajectories (valid before and after the link kill):
         #   q_rel = conj(q_parent_ecef) * q_child_ecef
@@ -706,24 +712,32 @@ def _build_legacy_demo_recording() -> dict:
 
     # Earth: the legacy position anchor is a single sample at t=0, so the
     # ephemeris is single-sample too and gets zero velocity/acceleration.
+    # Attitude: identity body-in-ENU (its legacy TF topic) -> ENU frame at (0,0).
     v2_topics["earth"] = [ephemeris_topic(
         "earth", np.array([0.0]), np.asarray(lla_to_ecef(0.0, 0.0, 0.0)).reshape(1, 3),
-        0.0, T)]
+        0.0, T, Q=enu_to_ecef_quat(0.0, 0.0).reshape(1, 4))]
 
     # Vehicle: full 0..T trajectory (also the reference parent of every
-    # relative_state topic below).
-    v2_topics["vehicle"] = [ephemeris_topic(
-        "vehicle", t, np.asarray(lla_to_ecef(lat, lon, alt)).T, 0.0, T)]
+    # relative_state topic below). Position and absolute attitude come from
+    # vehicle_on_grid so the two can never disagree.
+    P_veh, Q_veh = vehicle_on_grid(t)
+    v2_topics["vehicle"] = [ephemeris_topic("vehicle", t, P_veh, 0.0, T, Q=Q_veh)]
 
     # Stationary surface parts: constant ECEF position -> zero velocity.
+    # Attitude: identity body-in-ENU (their legacy TF topics) -> the ENU frame
+    # at their fixed position.
+    P_boat = np.asarray(lla_to_ecef(np.full_like(t, boat_lat),
+                                    np.full_like(t, boat_lon),
+                                    np.zeros_like(t))).T
+    la_b, lo_b, _ = ecef_to_lla_vec(P_boat)
     v2_topics["boat"] = [ephemeris_topic(
-        "boat", t, np.asarray(lla_to_ecef(np.full_like(t, boat_lat),
-                                          np.full_like(t, boat_lon),
-                                          np.zeros_like(t))).T, 0.0, T)]
+        "boat", t, P_boat, 0.0, T, Q=enu_to_ecef_quat(la_b, lo_b))]
+    P_cc = np.asarray(lla_to_ecef(np.full_like(t, LAT0 + 0.01),
+                                  np.full_like(t, LON0),
+                                  np.full_like(t, 12.0))).T
+    la_c, lo_c, _ = ecef_to_lla_vec(P_cc)
     v2_topics["control_center"] = [ephemeris_topic(
-        "control_center", t, np.asarray(lla_to_ecef(np.full_like(t, LAT0 + 0.01),
-                                                    np.full_like(t, LON0),
-                                                    np.full_like(t, 12.0))).T, 0.0, T)]
+        "control_center", t, P_cc, 0.0, T, Q=enu_to_ecef_quat(la_c, lo_c))]
 
     # Booster: offset [0,0,-18] m in the vehicle body, held through staging
     # (152 s), fading out by 157 s; lifetime follows the part (0..impact).
@@ -1240,8 +1254,16 @@ def _ephemeris_snapshot_position(object_id: str, source: dict, query_t: np.ndarr
     p = _interpolate_source(source_t, position, query_t)
     v = _interpolate_source(source_t, velocity, query_t)
     a = _interpolate_source(source_t, acceleration, query_t)
-    return [
-        {
+    # Absolute attitude travels with the ephemeris source (EphemerisSample.
+    # orientation, body frame in ECEF); interpolate + renormalize like the
+    # relative snapshot path does for its orientation.
+    q = None
+    if "orientation" in source["series"]:
+        source_tq, orientation = _source_series(source, "orientation", 4)
+        q = qnormalize_vec(_interpolate_source(source_tq, orientation, query_t))
+    out = []
+    for i in range(len(query_t)):
+        d = {
             "type": "ephemeris",
             "position": _rounded_vector(p[i]),
             "velocity": _rounded_vector(v[i]),
@@ -1253,8 +1275,10 @@ def _ephemeris_snapshot_position(object_id: str, source: dict, query_t: np.ndarr
             "object_id": object_id,
             "propagator": EPHEMERIS_PROPAGATOR,
         }
-        for i in range(len(query_t))
-    ]
+        if q is not None:
+            d["orientation"] = [round(float(x), 9) for x in q[i]]
+        out.append(d)
+    return out
 
 
 def _relative_snapshot_position(object_id: str, source: dict, query_t: np.ndarray) -> list[dict]:
@@ -1613,6 +1637,11 @@ def validate_demo_recording(rec: dict) -> None:
                             f"{object_id} invalid ephemeris metadata")
                     require(len(pos["position"]) == 3 and len(pos["velocity"]) == 3,
                             f"{object_id} invalid ephemeris vectors")
+                    # Absolute attitude: body frame in ECEF, unit quaternion.
+                    q = pos.get("orientation")
+                    require(q is not None and len(q) == 4 and
+                            abs(sum(x * x for x in q) - 1.0) < 1e-6,
+                            f"{object_id} missing/non-unit ephemeris orientation")
                 else:
                     require(pos.get("reference_id") == "vehicle" and
                             pos.get("target_id") == object_id and

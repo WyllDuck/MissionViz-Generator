@@ -323,8 +323,10 @@ class Rosbag:
         Float64: v · String: v (strings) · Float64MultiArray: v as one matrix
         or one matrix per sample, with optional row_labels/column_labels.
 
-        EphemerisSample accepts position/velocity/acceleration as Nx3 matrices,
-        numeric frame/time_system metadata, and string center_body/propagator/
+        EphemerisSample accepts position/velocity/acceleration/angular_velocity
+        as Nx3 matrices, orientation as Nx4 [w,x,y,z] (body frame relative to
+        `frame`; absent -> identity), covariance as Nx36, numeric
+        frame/time_system metadata, and string center_body/propagator/
         object_id/frame_id metadata. RelativeState accepts position/velocity/
         angular_velocity as Nx3, orientation as Nx4 [w,x,y,z], covariance as
         Nx36, numeric frame_type, and string reference_id/target_id/frame_id.
@@ -361,17 +363,31 @@ class Rosbag:
             position = _numeric_matrix(columns, "position", n, 3)
             velocity = _numeric_matrix(columns, "velocity", n, 3)
             acceleration = _numeric_matrix(columns, "acceleration", n, 3)
+            # Attitude mirrors RelativeState: orientation rows are [w, x, y, z]
+            # (body frame relative to `frame`); absent -> identity, not the
+            # all-zero quaternion _numeric_matrix would produce.
+            if "orientation" in columns:
+                orientation = _numeric_matrix(columns, "orientation", n, 4)
+            else:
+                orientation = np.tile(np.array([1.0, 0.0, 0.0, 0.0]), (n, 1))
+            angular_velocity = _numeric_matrix(columns, "angular_velocity", n, 3)
+            covariance = _numeric_matrix(columns, "covariance", n, 36)
             frames = _metadata_column(columns, "frame", n, 0)
             time_systems = _metadata_column(columns, "time_system", n, 0)
             frame_ids = _metadata_column(columns, "frame_id", n, header_frame_default, string=True)
             center_bodies = _metadata_column(columns, "center_body", n, "", string=True)
             propagators = _metadata_column(columns, "propagator", n, "", string=True)
             object_ids = _metadata_column(columns, "object_id", n, "", string=True)
+            Quat = self.ts.types[cdr("geometry_msgs/Quaternion")]
             for i in range(n):
+                w, x, y, z = (float(v) for v in orientation[i])
                 fields = {
                     "position": {"x": float(position[i, 0]), "y": float(position[i, 1]), "z": float(position[i, 2])},
                     "velocity": {"x": float(velocity[i, 0]), "y": float(velocity[i, 1]), "z": float(velocity[i, 2])},
                     "acceleration": {"x": float(acceleration[i, 0]), "y": float(acceleration[i, 1]), "z": float(acceleration[i, 2])},
+                    "orientation": Quat(x=x, y=y, z=z, w=w),
+                    "angular_velocity": angular_velocity[i].tolist(),
+                    "covariance": covariance[i].tolist(),
                     "frame": int(frames[i]),
                     "time_system": int(time_systems[i]),
                     "center_body": center_bodies[i],

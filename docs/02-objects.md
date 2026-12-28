@@ -87,7 +87,7 @@ stateDiagram-v2
 
 | `position_kind` | Message | Meaning |
 |---|---|---|
-| `1 · EPHEMERIS` | `missionviz_msgs/EphemerisSample` | absolute Cartesian state (position/velocity/acceleration + frame, time system, center body) |
+| `1 · EPHEMERIS` | `missionviz_msgs/EphemerisSample` | absolute Cartesian state (position/velocity/acceleration) **+ attitude** (`orientation` body frame relative to `frame`, `angular_velocity`, `covariance` — a full mirror of RelativeState's attitude fields) + frame, time system, center body |
 | `2 · RELATIVE` | `missionviz_msgs/RelativeState` | local position/velocity/orientation in `reference_id`'s body frame — this edge is what builds the position/TF tree |
 | `0 · NONE` | — | abstract object, no position |
 
@@ -203,6 +203,11 @@ Concretely:
   layout of a real `EphemerisSample` (or `RelativeState`) topic, and is served
   through the same `GET /api/topics/<path>` windowed/decimated read — the views
   cannot tell (and need not care) that it is derived.
+- **Attitude rides along.** Since `EphemerisSample` carries `orientation`
+  (body frame relative to `frame`), the virtual topic exposes the object's
+  absolute attitude too — the globe **prefers this intrinsic attitude** over
+  separate `/attitude/<id>` quaternion topics (frame semantics and the
+  body-in-ENU composition are in [Time frames](05-time-frames-encoding.md)).
 - **Snapshot rate, not telemetry rate.** The virtual topic has one sample per
   object snapshot (the demo writes snapshots on a 1 s grid). If you need
   denser position telemetry, publish a real data topic as well — see below.

@@ -29,11 +29,38 @@ flowchart LR
 ## Quaternions: `[w, x, y, z]`
 
 All quaternion rows in the format are **`[w, x, y, z]`** (ROS/math order) —
-`RelativeState.orientation`, `geometry_msgs/QuaternionStamped` series, marker
-poses. Note for anyone binding to a graphics library: Cesium's
-`Quaternion(x, y, z, w)` constructor takes **x first**, so the app converts
-with `new Cesium.Quaternion(q[1], q[2], q[3], q[0])`. Identity is
-`[1, 0, 0, 0]` in file order.
+`RelativeState.orientation`, `EphemerisSample.orientation`,
+`geometry_msgs/QuaternionStamped` series, marker poses. Note for anyone
+binding to a graphics library: Cesium's `Quaternion(x, y, z, w)` constructor
+takes **x first**, so the app converts with
+`new Cesium.Quaternion(q[1], q[2], q[3], q[0])`. Identity is `[1, 0, 0, 0]`
+in file order.
+
+## Attitude: which frame is a quaternion expressed in?
+
+- **`RelativeState.orientation`** — target body frame relative to the
+  **reference object's frame** (`frame_type`: BODY or RIC). These edges build
+  the position/TF tree; absolute attitude = parent attitude ⊗ relative
+  orientation.
+- **`EphemerisSample.orientation`** — object body frame relative to the
+  ephemeris **`frame`** (ECEF, ICRF or TEME — the same frame as the position
+  vectors). With `frame = ECEF` (the common case) it is already an absolute
+  ECEF attitude; the app rotates it into ECEF for inertial frames with the
+  same time-dependent Earth-orientation matrices used for positions.
+  Identity `[1,0,0,0]` when the generator supplies no attitude.
+- **`/attitude/<id>` quaternion topics** (`geometry_msgs/QuaternionStamped`)
+  — **body-in-ENU** by app convention. The globe composes them as
+  `q_ecef = q_enu(lat, lon) ⊗ q_body_enu`. When an ephemeris stream carries
+  its own `orientation`, the app **prefers it** over this legacy composition.
+
+To embed an absolute attitude from a body-in-ENU program, the `missionviz`
+module provides the exact helpers (verified numerically against Cesium):
+
+```python
+from missionviz.model import enu_to_ecef_quaternion, quaternion_multiply
+q_ecef = quaternion_multiply(enu_to_ecef_quaternion(lat_deg, lon_deg), q_body_enu)
+# -> EphemerisPosition(..., orientation=q_ecef)   or a series "orientation" column
+```
 
 ## Wire encoding — how the app reads series fast
 
