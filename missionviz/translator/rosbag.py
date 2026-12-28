@@ -228,17 +228,6 @@ def _matrix_label_samples(value, n, name):
     return [[] if labels is None else [str(v) for v in labels] for labels in seq]
 
 
-def _frame_id_shorthand(value):
-    """Whether an Ephemeris `frame` argument is legacy header-frame shorthand."""
-    if not isinstance(value, str) or not value:
-        return False
-    try:
-        int(value)
-    except ValueError:
-        return True
-    return False
-
-
 class Rosbag:
     """Append-style ROS1 bag writer. Use as a context manager."""
 
@@ -319,9 +308,9 @@ class Rosbag:
 
     def append_series(self, topic, ros_type, *, t, frame="", latching=False, **columns) -> None:
         """Append a whole series. Columns per type:
-        NavSatFix: lat, lon, alt · QuaternionStamped: q (rows [w,x,y,z]) ·
-        Float64: v · String: v (strings) · Float64MultiArray: v as one matrix
-        or one matrix per sample, with optional row_labels/column_labels.
+        QuaternionStamped: q (rows [w,x,y,z]) · Float64: v · String: v (strings) ·
+        Float64MultiArray: v as one matrix or one matrix per sample, with
+        optional row_labels/column_labels.
 
         EphemerisSample accepts position/velocity/acceleration/angular_velocity
         as Nx3 matrices, orientation as Nx4 [w,x,y,z] (body frame relative to
@@ -333,10 +322,9 @@ class Rosbag:
         Missing new-type numeric columns default to zero and strings to "".
         Scalar metadata is broadcast across the series.
 
-        For EphemerisSample, the historical ``frame`` keyword denotes the
-        numeric message enum; ``frame_id`` denotes Header.frame_id.  A
-        non-numeric string passed as ``frame`` is accepted as legacy header
-        frame shorthand. Other types retain the original ``frame`` meaning.
+        For EphemerisSample/RelativeState, ``frame_id`` denotes Header.frame_id
+        and the numeric frame enum rides in the series columns; for the simple
+        types ``frame`` is the Header frame string.
         """
         rt = ros1(cdr(ros_type))
         t = np.asarray(t, float)
@@ -354,12 +342,9 @@ class Rosbag:
 
         if rt == "missionviz_msgs/EphemerisSample":
             columns = dict(columns)
-            header_frame_default = ""
-            if _frame_id_shorthand(frame):
-                header_frame_default = frame
-                columns["frame"] = 0
-            else:
-                columns["frame"] = 0 if frame is None or (isinstance(frame, str) and not frame) else frame
+            # `frame` is the numeric message enum; the Header frame string is
+            # the frame_id column (write_bag sets it from the topic metadata).
+            columns["frame"] = 0 if frame is None or (isinstance(frame, str) and not frame) else frame
             position = _numeric_matrix(columns, "position", n, 3)
             velocity = _numeric_matrix(columns, "velocity", n, 3)
             acceleration = _numeric_matrix(columns, "acceleration", n, 3)
@@ -374,7 +359,7 @@ class Rosbag:
             covariance = _numeric_matrix(columns, "covariance", n, 36)
             frames = _metadata_column(columns, "frame", n, 0)
             time_systems = _metadata_column(columns, "time_system", n, 0)
-            frame_ids = _metadata_column(columns, "frame_id", n, header_frame_default, string=True)
+            frame_ids = _metadata_column(columns, "frame_id", n, "", string=True)
             center_bodies = _metadata_column(columns, "center_body", n, "", string=True)
             propagators = _metadata_column(columns, "propagator", n, "", string=True)
             object_ids = _metadata_column(columns, "object_id", n, "", string=True)
@@ -427,11 +412,7 @@ class Rosbag:
 
         for i in range(n):
             ti = float(t[i])
-            if rt == "sensor_msgs/NavSatFix":
-                fields = {"latitude": float(columns["lat"][i]),
-                          "longitude": float(columns["lon"][i]),
-                          "altitude": float(columns["alt"][i])}
-            elif rt == "geometry_msgs/QuaternionStamped":
+            if rt == "geometry_msgs/QuaternionStamped":
                 w, x, y, z = (float(c) for c in columns["q"][i])
                 Quat = self.ts.types[cdr("geometry_msgs/Quaternion")]
                 fields = {"quaternion": Quat(x=x, y=y, z=z, w=w)}

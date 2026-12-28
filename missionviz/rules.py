@@ -9,7 +9,7 @@ The rules encode the recording format agreed for schema 3.0-bag:
 - data topics live under their OWN structure, never under the reserved /mviz/
   namespace (ReservedNamespaceRule)
 - object positions are only the two missionviz messages (EphemerisSample /
-  RelativeState) — never NavSatFix; abstract objects have no position and no
+  RelativeState); abstract objects have no position and no
   geometry, real objects need one (PositionRule, GeometryRule)
 - the object tree (MissionObject.parent) is distinct from the position/TF
   tree (RelativePosition reference_id/target_id); parents must exist and be
@@ -99,8 +99,7 @@ class PositionRule(Rule):
                     continue  # abstract snapshot — allowed
                 if not isinstance(pos, Position):
                     out.append(_violation(self, f"object {o.id!r} @ t={s.t}: position must be a "
-                                                f"Position (EphemerisPosition/RelativePosition) — "
-                                                f"NavSatFix is not a valid object position"))
+                                                f"Position (EphemerisPosition/RelativePosition)"))
                     continue
                 if isinstance(pos, RelativePosition):
                     if not pos.reference_id or not pos.target_id:

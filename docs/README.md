@@ -5,8 +5,9 @@ inside a `.bag` file and how it is organized. It is written for someone who
 wants to *understand the format*, not the code.
 
 **Current status: schema `3.0-bag`** (object-based). One `.bag` file = one
-recording. The legacy part-based schemas (`1.0-bag`, `2.0-bag`) are a clean
-break: the reader refuses them with a clear error.
+recording. Format guards refuse files that are not MissionViz recordings
+with a clear error (the `/mviz/meta` definition must match and
+`/mviz/objects` must exist).
 
 ## The big picture
 
@@ -41,10 +42,10 @@ tree — comes out of the topics stored in that one file.
 | Aspect | Status |
 |---|---|
 | Current format | **schema 3.0-bag** — object-based, flat topic catalog |
-| Legacy formats | `1.0-bag` / `2.0-bag` **refused** at load (clean break, clear error) |
+| Format guards | non-MissionViz files **refused** at load (clear error) |
 | Reserved namespace | `/mviz/` — meta, events, objects, per-object topic connections |
 | Data topics | free-form paths under their own structure, never under `/mviz/` |
-| Object positions | only `EphemerisSample` (absolute) or `RelativeState` (relative) — never `NavSatFix` |
+| Object positions | only `EphemerisSample` (absolute) or `RelativeState` (relative) |
 | Object geometry | RViz-style `visualization_msgs/Marker` (mesh file address or primitives) |
 | Topic membership | per-object `TopicList` connections — a topic can belong to several objects |
 | Error policy | user errors are **reported, never corrected**; the offending information is ignored |

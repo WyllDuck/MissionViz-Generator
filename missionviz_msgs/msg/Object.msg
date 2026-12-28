@@ -16,8 +16,8 @@ string parent          # object-tree parent id, "" = root
 uint8 STATE_ACTIVE = 0
 uint8 STATE_DEACTIVATED = 1
 uint8 state            # active / deactivated (alive or not)
-# Position: only the two missionviz position messages are possible
-# (no sensor_msgs/NavSatFix). position_kind=0 -> abstract object: no
+# Position: only the two missionviz position messages are possible.
+# position_kind=0 -> abstract object: no
 # position required, never drawn on the map. Real objects need a position.
 uint8 POSITION_NONE = 0
 uint8 POSITION_EPHEMERIS = 1

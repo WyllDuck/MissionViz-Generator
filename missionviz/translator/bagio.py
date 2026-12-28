@@ -5,8 +5,7 @@ code). The shared schema constants and topic-path helpers it uses live in
 missionviz_msgs.bagio; the message definitions live in missionviz_msgs
 (msg/ + types.py + matrix.py).
 
-Schema 3.0-bag (object-based; the legacy part-based 1.0/2.0 schema is no
-longer written or read). The recording dict shape:
+Schema 3.0-bag (object-based). The recording dict shape:
 
     {"name", "epoch", "duration_s", "events", "segments",
      "topics": [{"path", "name", "type", "units", "frame", "t_start",
@@ -18,8 +17,8 @@ longer written or read). The recording dict shape:
                                "geometry": {...marker...} | None}],
                   "connections": {"t": [...], "topics": [[path, ...], ...]}}]}
 
-`type` is the display kind (position_lla | quaternion | scalar | text | matrix |
-ephemeris | relative_state) and maps to a ROS message type via ROS_TYPE_FOR_KIND.
+`type` is the display kind (quaternion | scalar | text | matrix | ephemeris |
+relative_state) and maps to a ROS message type via ROS_TYPE_FOR_KIND.
 """
 
 import json
@@ -210,9 +209,9 @@ def write_bag(path, rec: dict, typestore=None, compression: str = "lz4") -> Path
             tpath = normalize_path(topic["path"])
             series = {k: v for k, v in topic["series"].items() if k != "t"}
             if topic["type"] in ("ephemeris", "relative_state"):
-                # New types carry Header.frame_id as a series column.  In
-                # particular, do not pass Ephemeris' numeric `frame` column
-                # twice through the legacy header-frame keyword.
+                # These types carry Header.frame_id as a series column (set
+                # from the topic metadata); the numeric frame enum rides in
+                # the series too, so no frame keyword is passed here.
                 series.setdefault("frame_id", topic.get("frame", ""))
                 bag.append_series(tpath, ROS_TYPE_FOR_KIND[topic["type"]],
                                   t=topic["series"]["t"], **series)

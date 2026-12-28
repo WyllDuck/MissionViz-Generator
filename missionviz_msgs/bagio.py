@@ -6,8 +6,7 @@ MissionViz app imports these) and by the writer in the missionviz module
 msg/ + types.py + matrix.py; the rosbag-writing code lives in the missionviz
 module's translator/ subfolder.
 
-Schema 3.0-bag (object-based; the legacy part-based 1.0/2.0 schema is no
-longer written or read):
+Schema 3.0-bag (object-based):
 - Topics live under their OWN structure (e.g. /telecom/link_quality); the path
   does not assign ownership. Objects connect to topics through the reserved
   per-object subtopic /mviz/objects/<id>/topics (missionviz_msgs/TopicList).
@@ -19,15 +18,14 @@ longer written or read):
 - The reader exposes each positioned object's snapshot position as a VIRTUAL
   topic at /mviz/objects/<id>/position (convention shared with app/bagstore.py).
 
-`type` is the display kind (position_lla | quaternion | scalar | text | matrix |
-ephemeris | relative_state) and maps to a ROS message type via ROS_TYPE_FOR_KIND.
+`type` is the display kind (quaternion | scalar | text | matrix | ephemeris |
+relative_state) and maps to a ROS message type via ROS_TYPE_FOR_KIND.
 """
 
 from .types import epoch_to_ns  # re-exported (readers import it from here)
 from .matrix import MATRIX_ROS_TYPE
 
 ROS_TYPE_FOR_KIND = {
-    "position_lla": "sensor_msgs/NavSatFix",
     "quaternion": "geometry_msgs/QuaternionStamped",
     "scalar": "std_msgs/Float64",
     "text": "std_msgs/String",

@@ -10,7 +10,7 @@ A MissionViz recording is a ROS1 .bag file:
   /mviz/objects/<id>/topics   missionviz_msgs/TopicList — topic paths connected
                               to the object (a topic may connect to many objects)
   <free-form path>            typed series (missionviz_msgs/EphemerisSample,
-                              missionviz_msgs/RelativeState, sensor_msgs/NavSatFix,
+                              missionviz_msgs/RelativeState,
                               geometry_msgs/QuaternionStamped, std_msgs/Float64,
                               std_msgs/String, ...) — topics live under their own
                               structure, NOT under /mviz/ (reserved namespace)

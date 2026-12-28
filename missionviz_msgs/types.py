@@ -25,12 +25,12 @@ MSG_NAMES = ("Segment", "TopicInfo", "EphemerisSample", "RelativeState",
 
 
 def cdr(name: str) -> str:
-    """'sensor_msgs/NavSatFix' -> 'sensor_msgs/msg/NavSatFix' (in-code name)."""
+    """'std_msgs/Float64' -> 'std_msgs/msg/Float64' (in-code name)."""
     return normalize_msgtype(name)
 
 
 def ros1(name: str) -> str:
-    """'sensor_msgs/msg/NavSatFix' -> 'sensor_msgs/NavSatFix' (on-disk name)."""
+    """'std_msgs/msg/Float64' -> 'std_msgs/Float64' (on-disk name)."""
     return denormalize_msgtype(name)
 
 
@@ -42,12 +42,7 @@ def register_msgs(typestore) -> None:
 
 
 def get_typestore():
-    """ROS1-noetic TypeStore (std/sensor/geometry/nav/visualization msgs) + missionviz_msgs.
-
-    Schema 3.0-bag only: bags written with the legacy part-based schema
-    (1.0/2.0, with Part/Model in RecordingMeta) fail deserialization and are
-    refused by the reader with a clear error.
-    """
+    """ROS1-noetic TypeStore (std/geometry/visualization msgs) + missionviz_msgs."""
     ts = _rosbags_typestore(Stores.ROS1_NOETIC)
     register_msgs(ts)
     return ts

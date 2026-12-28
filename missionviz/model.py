@@ -6,7 +6,7 @@ the orchestrator polices the MissionViz rules and the translator writes the
 
 - `Position`   — object/event positions; only the two missionviz position
                  messages are possible (`EphemerisPosition`, `RelativePosition`),
-                 plus `NoPosition` for abstract objects. No NavSatFix here.
+                 plus `NoPosition` for abstract objects.
 - `Geometry`   — RViz-style visualization_msgs/Marker geometry:
                  `PrimitiveGeometry` (cube/sphere/cylinder/...) or
                  `MeshGeometry` (MESH_RESOURCE file address).
@@ -303,11 +303,11 @@ class DataTopic:
     """A free-form data topic under its OWN structure (never under /mviz/).
 
     `kind` selects the display kind and ROS message type (scalar, text,
-    position_lla, quaternion, matrix, ephemeris, relative_state); `series` is
+    quaternion, matrix, ephemeris, relative_state); `series` is
     a dict with a "t" column plus the value columns (numpy arrays welcome).
     """
 
-    KINDS = ("position_lla", "quaternion", "scalar", "text", "matrix",
+    KINDS = ("quaternion", "scalar", "text", "matrix",
              "ephemeris", "relative_state")
 
     def __init__(self, path, kind, series, *, name="", units="", frame="",

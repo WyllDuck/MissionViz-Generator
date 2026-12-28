@@ -5,14 +5,12 @@
 | Schema | Status |
 |---|---|
 | **`3.0-bag`** (object-based) | **current** — objects as snapshot time series on `/mviz/objects`, flat topic catalog, free-form data topics, per-object `TopicList` subscription time series (every change recorded) |
-| `2.0-bag` (part-based + trajectory/TF) | **legacy — refused** at load |
-| `1.0-bag` (part-based) | **legacy — refused** at load |
 
-The clean break is enforced by the format itself: the reader checks that the
+Format guards are enforced by the format itself: the reader checks that the
 `/mviz/meta` connection's message definition (md5) matches the current
 `RecordingMeta` and that `/mviz/objects` exists — otherwise it raises a clear
-error (an upload gets HTTP 400 with the message). Legacy bags are never
-silently misread.
+error (an upload gets HTTP 400 with the message). Non-MissionViz files are
+never silently misread.
 
 ## How the reader treats the format
 

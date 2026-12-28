@@ -49,9 +49,11 @@ in file order.
   same time-dependent Earth-orientation matrices used for positions.
   Identity `[1,0,0,0]` when the generator supplies no attitude.
 - **`/attitude/<id>` quaternion topics** (`geometry_msgs/QuaternionStamped`)
-  — **body-in-ENU** by app convention. The globe composes them as
-  `q_ecef = q_enu(lat, lon) ⊗ q_body_enu`. When an ephemeris stream carries
-  its own `orientation`, the app **prefers it** over this legacy composition.
+  — ordinary quaternion **data series**, plottable like any other topic.
+  Globe model orientation does not read them: it uses the ephemeris stream's
+  own `orientation` when present, or the TF-graph pose for relative objects.
+  To embed an absolute attitude, carry it in `EphemerisSample.orientation`
+  (see the helpers below).
 
 To embed an absolute attitude from a body-in-ENU program, the `missionviz`
 module provides the exact helpers (verified numerically against Cesium):

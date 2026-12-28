@@ -78,7 +78,7 @@ stateDiagram-v2
 | | Abstract object | Real object |
 |---|---|---|
 | `position_kind` | `POSITION_NONE` (0) | `POSITION_EPHEMERIS` (1) or `POSITION_RELATIVE` (2) |
-| Position | none required | **required** — only the two missionviz position messages, never `NavSatFix` |
+| Position | none required | **required** — only the two missionviz position messages |
 | On the map | never drawn | drawn (track, marker, model, label) |
 | Geometry | none | optional marker |
 | Examples | `telecom_net`, `electrical_grid` (aggregate/shared topic views) | `vehicle`, `booster`, `boat`, `electronics_bay`, `antenna` |
@@ -91,8 +91,6 @@ stateDiagram-v2
 | `2 · RELATIVE` | `missionviz_msgs/RelativeState` | local position/velocity/orientation in `reference_id`'s body frame — this edge is what builds the position/TF tree |
 | `0 · NONE` | — | abstract object, no position |
 
-`sensor_msgs/NavSatFix` exists only as a **legacy data topic** kind — it is
-never an object's position.
 
 ## Geometry: the 3D representation
 

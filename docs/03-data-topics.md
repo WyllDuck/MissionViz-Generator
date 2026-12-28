@@ -15,7 +15,6 @@ its series columns:
 | `scalar` | `std_msgs/Float64` | `t`, `v` | telemetry: altitude, thrust, voltage, link quality |
 | `text` | `std_msgs/String` | `t`, `v` | mode flags, status strings, firmware versions |
 | `quaternion` | `geometry_msgs/QuaternionStamped` | `t`, `q` rows `[w, x, y, z]` | attitude |
-| `position_lla` | `sensor_msgs/NavSatFix` | `t`, `lat`, `lon`, `alt` | **legacy** ground tracks — never an object's position |
 | `ephemeris` | `missionviz_msgs/EphemerisSample` | `t`, `position`, `velocity`, `acceleration` (N×3), `orientation` (N×4 `[w,x,y,z]`), `angular_velocity` (N×3), `covariance` (N×36) + string columns `frame_id`, `center_body`, `object_id`, `propagator` | absolute state series **with attitude** |
 | `relative_state` | `missionviz_msgs/RelativeState` | `t`, `position`, `velocity` (N×3), `orientation` (N×4) + string columns `reference_id`, `target_id`, `frame_id` | relative/TF state series — these edges build the position tree |
 | `matrix` | `std_msgs/Float64MultiArray` | `t`, `v` (N×R×C) + row/column labels | labeled matrices, e.g. aerodynamic coefficients |
