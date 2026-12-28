@@ -69,6 +69,109 @@ rec.generate("my-launch.bag")   # rules policed -> .bag written atomically
 The notebook [`cases/launch/small_launch_example.ipynb`](../cases/launch/small_launch_example.ipynb)
 walks through a full example step by step, including read-back.
 
+## More examples
+
+The snippets below extend the recording `rec` from the complete example
+(they assume `rec`, `vehicle` and the imports above exist; run them in
+order). Field-by-field message definitions are in the
+[Message reference](06-message-reference.md).
+
+### A child object positioned relative to its parent
+
+The object tree (`parent`) and the position/TF tree (`reference_id`) are
+independent — here the antenna belongs to the vehicle in the object tree
+**and** is positioned relative to it:
+
+```python
+from missionviz import RelativePosition
+
+antenna = MissionObject("antenna", "Antenna", parent="vehicle")
+antenna.add_snapshot(0.0,
+                     position=RelativePosition("vehicle", "antenna", (0.0, 0.0, 6.0)),
+                     geometry=PrimitiveGeometry("sphere", scale=(0.6, 0.6, 0.6)))
+rec.add_object(antenna)
+```
+
+### An abstract object (no position)
+
+Abstract objects never appear on the map — useful for networks, concepts,
+ground segments:
+
+```python
+net = MissionObject("telecom_net", "Telecom network")   # no position in any snapshot
+net.add_snapshot(0.0)
+rec.add_object(net)
+```
+
+### Deactivating an object
+
+A snapshot with `state=State.DEACTIVATED` kills the object from that time on
+(born = first snapshot, died = last deactivation; reactivation clears died):
+
+```python
+from missionviz import State
+
+booster = MissionObject("booster", "Booster", parent="vehicle")
+booster.add_snapshot(0.0, position=EphemerisPosition((6.5e6, 0.0, 0.0), object_id="booster"),
+                     geometry=PrimitiveGeometry("cylinder", scale=(2.0, 2.0, 20.0)))
+booster.add_snapshot(150.0, state=State.DEACTIVATED)
+rec.add_object(booster)
+```
+
+### Time-varying topic subscriptions
+
+Every change is recorded as a new **full list** at its timestamp — declare
+the topic first, then connect/disconnect:
+
+```python
+rec.add_topic(DataTopic("/thermal/battery_temp", "scalar",
+                        {"t": [0.0, 600.0], "v": [20.0, 35.0]},
+                        name="battery_temp", units="degC"))
+vehicle.connect(100.0, "/thermal/battery_temp")        # subscribed from 100 s
+vehicle.disconnect(200.0, "/status/vehicle/altitude")   # unsubscribed from 200 s
+```
+
+### Constant and step-interpolated topics
+
+`const=True` marks a single-sample topic (zebra row in the UI); `interp="step"`
+marks sparse series sampled only on change:
+
+```python
+rec.add_topic(DataTopic("/status/mode", "text",
+                        {"t": [0.0], "v": ["NOMINAL"]},
+                        name="mode", const=True, interp="step"))
+rec.add_topic(DataTopic("/aero/Cd", "matrix",
+                        {"t": [0.0],
+                         "v": [[[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]]],
+                         "row_labels": ["x", "y", "z"], "column_labels": ["x", "y", "z"]},
+                        name="Cd", units="1", frame="body", const=True, interp="step"))
+```
+
+### An event with a relative location
+
+Events can carry either position message — here the staging event is located
+10 m ahead in the vehicle's body frame:
+
+```python
+rec.add_event(Event(150.0, "staging", "configuration",
+                    position=RelativePosition("vehicle", "booster", (10.0, 0.0, 0.0))))
+```
+
+### A mesh geometry
+
+`MeshGeometry` stores a mesh file address — glTF/GLB render directly in the
+app; STL/DAE addresses are stored but need external conversion:
+
+```python
+from missionviz import MeshGeometry
+
+payload = MissionObject("payload", "Payload", parent="vehicle")
+payload.add_snapshot(0.0,
+                     position=EphemerisPosition((6.5e6, 0.0, 10.0), object_id="payload"),
+                     geometry=MeshGeometry("package://meshes/payload.glb", scale=(1.0, 1.0, 1.0)))
+rec.add_object(payload)
+```
+
 ## What `generate()` does
 
 1. **The orchestrator polices the rules** — reserved `/mviz/` namespace, only
@@ -95,7 +198,7 @@ d   = read_bag("my-launch.bag")            # or the raw recording dict
 
 # treat the information: inspect, modify, ...
 print([o.id for o in rec.objects])
-rec.object("vehicle").connect(10.0, "/status/vehicle/altitude")
+rec.object("vehicle").disconnect(10.0, "/status/vehicle/altitude")  # e.g. unsubscribe
 rec.generate("my-launch-v2.bag")            # re-generate
 ```
 
@@ -143,3 +246,4 @@ recording.
 - [Anatomy of a recording](01-anatomy-of-a-recording.md) — what ends up inside the file
 - [Objects](02-objects.md) — snapshots, trees, states, geometry, connections
 - [Data topics](03-data-topics.md) — kinds, series columns, constants, `interp`
+- [Message reference](06-message-reference.md) — every message parameter with type, units and definition, plus examples
