@@ -6,7 +6,7 @@ field-by-field reference: for each message — where it is published, every
 parameter with its type, units and meaning, and one concrete example
 definition. The `.msg` sources are linked; the Python classes that produce
 these messages are documented in
-[Generating with the module](07-generating-with-the-module.md), and the topic
+[Generating with the module](08-generating-with-the-module.md), and the topic
 layout in [Anatomy of a recording](01-anatomy-of-a-recording.md).
 
 Conventions that apply to every message:
@@ -19,7 +19,7 @@ Conventions that apply to every message:
   e.g. `ecef`, `vehicle_body`).
 - **Examples** below use the *recording-dict* shape — the format
   `write_bag()` consumes and `read_bag()` produces (see
-  [Generating with the module](07-generating-with-the-module.md)). The model
+  [Generating with the module](08-generating-with-the-module.md)). The model
   class equivalent is named next to each example.
 
 ## `RecordingMeta` — the latched catalog
@@ -120,7 +120,7 @@ Model class: `Event(520.0, "SECO", "imported", position=EphemerisPosition((6.6e6
 To place an event by **absolute time** instead of `t`, use
 `Recording.add_event_at(absolute, name, kind, position)` or the exported
 helper `t_from_absolute(absolute, epoch)` — both compute `t` as seconds
-since the recording epoch (see [Generating with the module](07-generating-with-the-module.md#an-event-at-an-absolute-time)).
+since the recording epoch (see [Generating with the module](08-generating-with-the-module.md#an-event-at-an-absolute-time)).
 
 ## `Object` — object snapshots
 
@@ -269,4 +269,6 @@ selected by their display `kind`:
 
 The kind → ROS type mapping lives in `missionviz_msgs/bagio.py`
 (`ROS_TYPE_FOR_KIND`); the matrix label convention in
-`missionviz_msgs/matrix.py`.
+`missionviz_msgs/matrix.py`. Messages planned for incorporation (video,
+sound, markers, primitives, …) are specified in
+[Message extensions (planned)](07-message-extensions.md).

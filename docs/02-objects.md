@@ -331,7 +331,7 @@ rec.generate("iss-refurbishment.bag")   # rules policed -> .bag written atomical
 Reading that bag back gives `visiting_vehicle` four `position_segments`
 (ephemeris → relative-to-station → relative-to-tug → ephemeris) with virtual
 topics `.../position`, `.../position/2`, `.../position/3`, `.../position/4`.
-See [Generating with the module](07-generating-with-the-module.md) for the
+See [Generating with the module](08-generating-with-the-module.md) for the
 full API.
 
 ### Virtual position topic vs. a real `/ephemeris/...` data topic

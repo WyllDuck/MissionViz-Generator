@@ -1,4 +1,4 @@
-# 7 · Generating a recording with the `missionviz` module
+# 8 · Generating a recording with the `missionviz` module
 
 The **`missionviz` Python module** (this repository) is the user-facing way to
 produce a recording — and to read one back. You define the data with classes,

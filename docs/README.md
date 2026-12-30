@@ -36,7 +36,8 @@ tree — comes out of the topics stored in that one file.
 | 4 | [Events and segments](04-events-and-segments.md) | Timeline markers: events (with kinds, optional locations) and segments (named mission phases) |
 | 5 | [Time, frames and encoding](05-time-frames-encoding.md) | Epoch and `t`, absolute message stamps, reference frames, quaternion order, and the binary wire encoding the app uses to read series |
 | 6 | [Message reference](06-message-reference.md) | The eight `missionviz_msgs` messages field by field — every parameter with type, units and definition, plus an example per message, and the standard ROS messages used for data topics |
-| 7 | [Generating with the module](07-generating-with-the-module.md) | The `missionviz` Python module: define data with classes → `generate()` (rules → translator), and read a `.bag` back with `read_bag()` / `Recording.from_bag()` to inspect, modify and re-generate |
+| 7 | [Message extensions (planned)](07-message-extensions.md) | Messages planned for incorporation — video, sound, lines, dots, polygons, vectors, 2D/3D shapes, int/float/string — each with the standard ROS/RViz message that would carry it, parameter tables and examples; plus a list of other candidates |
+| 8 | [Generating with the module](08-generating-with-the-module.md) | The `missionviz` Python module: define data with classes → `generate()` (rules → translator), and read a `.bag` back with `read_bag()` / `Recording.from_bag()` to inspect, modify and re-generate |
 
 ## Status at a glance
 
