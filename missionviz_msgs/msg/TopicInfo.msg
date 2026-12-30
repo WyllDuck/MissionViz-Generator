@@ -13,3 +13,9 @@ float64 t_end
 bool const             # constant topic: single sample, zebra row in the UI
 int32 max_points       # server-side decimation cap for this topic (0 = default)
 string interp          # "" | "step" (sparse: sample only on change)
+# Idle periods: flat pairs [t1, t2, t3, t4, ...] (s since epoch) during which
+# the topic sends NO message. Each boundary must be an actual sample time of
+# this topic and no sample may fall strictly between the pair — an idle
+# interval marks a real gap between two consecutive messages, so readers must
+# not interpolate/hold values across it (IdleRule enforces this). [] = never idle.
+float64[] idle

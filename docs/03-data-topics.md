@@ -41,6 +41,7 @@ Every data topic is declared once in the latched `/mviz/meta` catalog, inside
 | `const` | constant topic: a single sample (shown as a zebra row in the UI) |
 | `interp` | `""` or `"step"` — sparse topics sample only on change |
 | `max_points` | server-side decimation cap for this topic (`0` = the default, 2000) |
+| `idle` | idle periods `[(t1, t2), …]` during which the topic sends **no message** — see [Idle periods](#idle-periods) |
 
 ## Constants vs regular topics
 
@@ -109,6 +110,46 @@ is next revised — e.g. document `"linear"` as an explicit alias, define real
 additional interpolation modes, and/or validate the value set in the
 generation rules.
 
+## Idle periods
+
+A topic can go **idle**: periods during which it sends no message at all
+(e.g. a sensor that is powered off, a link that drops). The catalog entry
+declares them in `TopicInfo.idle` as a list of `(t1, t2)` intervals —
+seconds since epoch, like every other time in the format:
+
+```text
+link quality:   ••••••        ••••••••••
+                0    100      200       600   ← samples
+idle:                  [100 … 200)              ← silent between two messages
+```
+
+**Why it exists:** without `idle`, a consumer cannot distinguish "the value
+genuinely held steady" from "the topic was silent" — `interp`/`step` sampling
+would hold or interpolate across the gap and read wrong data (a stale value
+presented as current). An idle interval marks a **real gap between two
+consecutive messages**, so readers know not to interpret data across it.
+
+**Wire format:** `TopicInfo.idle` is a flat `float64[]` of pairs
+`[t1, t2, t3, t4, …]`. The `missionviz` module API (`DataTopic(idle=…)`) and
+the catalog JSON use a list of pairs `[[t1, t2], …]`; the writer flattens and
+the reader un-flattens. The catalog key is present only when non-empty.
+
+**Validation** — structure is checked when the `DataTopic` is constructed
+(entries must be `(t1, t2)` pairs of finite numbers); semantics are enforced
+by the `IdleRule` at `generate()` time (fail-fast, like every other rule):
+
+| Check | Rule |
+|---|---|
+| Well-defined interval | `t1 < t2` strictly, both inside `[0, duration_s]` |
+| Boundaries are real messages | each `t1`/`t2` **must be an actual sample time** of the topic — an idle boundary needs a topic message defined to be valid |
+| The gap is real | **no sample may fall strictly between** `t1` and `t2` — a topic cannot send messages while idle |
+| Ordering | intervals are time-ordered and non-overlapping (consecutive intervals may share a boundary sample) |
+
+**Consumer contract:** across an idle interval a reader must not interpolate
+or hold a value as if it were current — the topic has no data there. (How the
+app visualizes idle gaps in plots and readouts is a separate, follow-up
+change; the field is carried in the catalog for consumers today.)
+
 ## Lifetimes and sparsity
 
 ```text
@@ -120,6 +161,8 @@ link quality:   •••••••••••••••••••••�
 
 - A topic's samples must stay inside its `[t_start, t_end]` window.
 - `interp = "step"` marks sparse/step-held topics (one message per change).
+- `idle = [(t1, t2), …]` declares silent periods — real gaps between
+  consecutive messages (see [Idle periods](#idle-periods)).
 - `max_points` caps how many samples the app loads per topic for display;
   raw inspection always reads the full, undecimated messages.
 

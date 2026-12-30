@@ -40,6 +40,7 @@ def meta_fields(rec) -> dict:
         units = t.get("units", "")
         if isinstance(units, (list, tuple)):
             units = ",".join(units)
+        idle = t.get("idle") or []
         topics.append({
             "topic": normalize_path(t["path"]), "name": t.get("name", ""),
             "ros_type": ROS_TYPE_FOR_KIND[t["type"]], "units": units,
@@ -47,6 +48,8 @@ def meta_fields(rec) -> dict:
             "t_start": float(t["t_start"]), "t_end": float(t["t_end"]),
             "const": bool(t.get("const", False)), "interp": t.get("interp", ""),
             "max_points": int(t.get("max_points", 0)),
+            # flat pairs [t1, t2, t3, t4, ...] for the float64[] message field
+            "idle": [float(v) for pair in idle for v in pair],
         })
     return {
         "name": rec["name"], "epoch": rec["epoch"], "duration_s": float(rec["duration_s"]),

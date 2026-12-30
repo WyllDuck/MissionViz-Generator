@@ -80,6 +80,7 @@ Carried inside `RecordingMeta.topics[]` (latched). Source:
 | `const` | `bool` | — | constant topic: single sample, zebra row in the UI |
 | `max_points` | `int32` | samples | server-side decimation cap for this topic (`0` = default) |
 | `interp` | `string` | — | `""` or `step` (sparse: sample only on change) |
+| `idle` | `float64[]` | s since epoch | idle periods as **flat pairs** `[t1, t2, t3, t4, …]` — intervals during which the topic sends no message; each boundary must be a sample time and no sample may fall strictly between (validated by `IdleRule`; see [Data topics](03-data-topics.md#idle-periods)) |
 
 Example (recording dict — note the dict uses `path`/`type`, which the
 translator maps to the message's `topic`/`ros_type`):
@@ -88,6 +89,7 @@ translator maps to the message's `topic`/`ros_type`):
 {"path": "/propulsion/thrust", "name": "thrust", "type": "scalar",
  "units": "N", "frame": "", "t_start": 0.0, "t_end": 600.0,
  "const": False, "interp": "", "max_points": 0,
+ "idle": [[150.0, 600.0]],  # no messages between the t=150 and t=600 samples
  "series": {"t": [0.0, 150.0, 600.0], "v": [0.0, 3500.0, 0.0]}}
 ```
 

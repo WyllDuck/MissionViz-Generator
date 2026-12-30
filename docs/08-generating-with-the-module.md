@@ -147,6 +147,26 @@ rec.add_topic(DataTopic("/aero/Cd", "matrix",
                         name="Cd", units="1", frame="body", const=True, interp="step"))
 ```
 
+### Idle periods
+
+`idle=[(t1, t2), …]` declares periods during which the topic sends **no
+message** — real gaps between two consecutive samples, so `interp`/step
+sampling does not read wrong data across the gap. Boundaries must be actual
+sample times of the topic, no sample may fall strictly inside an interval,
+and intervals must be well defined (`t1 < t2`, inside the recording),
+time-ordered and non-overlapping — checked by `IdleRule` at `generate()`
+time (structure — pairs of finite numbers — is checked when the `DataTopic`
+is constructed):
+
+```python
+rec.add_topic(DataTopic("/telecom/link_quality", "scalar",
+                        {"t": [0.0, 100.0, 200.0, 600.0],
+                         "v": [-80.0, -75.0, -70.0, -65.0]},
+                        name="link_quality", units="dB",
+                        idle=[(100.0, 200.0)]))   # silent between the t=100 and t=200 messages
+# connect it to an object like any other topic: vehicle.connect(0.0, "/telecom/link_quality")
+```
+
 ### An event with a relative location
 
 Events can carry either position message — here the staging event is located
@@ -267,5 +287,5 @@ recording.
 
 - [Anatomy of a recording](01-anatomy-of-a-recording.md) — what ends up inside the file
 - [Objects](02-objects.md) — snapshots, trees, states, geometry, connections
-- [Data topics](03-data-topics.md) — kinds, series columns, constants, `interp`
+- [Data topics](03-data-topics.md) — kinds, series columns, constants, `interp`, idle periods
 - [Message reference](06-message-reference.md) — every message parameter with type, units and definition, plus examples
