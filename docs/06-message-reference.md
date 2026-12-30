@@ -278,3 +278,53 @@ The kind → ROS type mapping lives in `missionviz_msgs/bagio.py`
 `missionviz_msgs/matrix.py`. Messages planned for incorporation (video,
 sound, markers, primitives, …) are specified in
 [Message extensions (planned)](07-message-extensions.md).
+
+## Matrix topics — the `Float64MultiArray` convention
+
+Data topics of kind `matrix` (see the kind table above) use the standard
+`std_msgs/Float64MultiArray` — no custom message type. One message per
+sample; the matrix structure lives entirely in `layout` + `data`:
+
+| Part | Definition |
+|---|---|
+| `layout.dim` | exactly **two** dimensions |
+| `layout.dim[0]` | the **rows**: `size` = number of rows, `stride` = rows × cols, `label` = row names (below) |
+| `layout.dim[1]` | the **columns**: `size` = number of columns, `stride` = cols, `label` = column names (below) |
+| `layout.data_offset` | `0` |
+| `data` | `float64[]`, **row-major**: element (r, c) is `data[r * cols + c]`; length = rows × cols |
+
+**Row/column names.** ROS dimension labels name a *dimension*, not each
+row or column, so MissionViz carries optional per-row/per-column names as
+namespaced JSON inside the two label strings:
+
+| Label | Content |
+|---|---|
+| `dim[0].label` | `mviz-row-labels:["a","b"]` — JSON array of row names (one per row), or plain `rows` when unnamed |
+| `dim[1].label` | `mviz-column-labels:["x","y"]` — JSON array of column names (one per column), or plain `columns` |
+
+Other ROS consumers can ignore the prefix and read the numeric payload
+normally. The reader only accepts a label list whose length matches the
+dimension size — otherwise the names are dropped (never an error).
+
+**Series shape (recording dict):**
+
+```python
+{"path": "/payload/inertia", "name": "inertia", "type": "matrix",
+ "units": "kg m^2", "frame": "body", "t_start": 0.0, "t_end": 1.0,
+ "const": False, "interp": "", "max_points": 0,
+ "series": {"t": [0.0, 1.0],
+            "v": [[[1.0, 2.0], [3.0, 4.0]],     # sample 0: a 2x2 matrix (list of rows)
+                  [[5.0, 6.0], [7.0, 8.0]]],    # sample 1
+            "row_labels": ["a", "b"], "column_labels": ["x", "y"]}}
+```
+
+- `v` holds one nested row-major matrix per sample (a list of rows); every
+  sample must be two-dimensional and rectangular, and the label lists must
+  match the matrix shape exactly (a mismatch is a generation error).
+- Model class: `DataTopic(path, "matrix", series, ...)`; the writer encodes
+  each sample with `matrix_fields()` (`missionviz/translator/rosbag.py`),
+  the reader decodes with `matrix_from_message()` (`missionviz_msgs/matrix.py`).
+
+**On the wire:** matrix windows are served as a JSON envelope rather than
+flat binary columns, and decimation selects whole matrices — the same sample
+indices apply to values and labels.
