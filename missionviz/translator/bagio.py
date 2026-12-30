@@ -101,6 +101,7 @@ def _position_fields(pos: dict) -> tuple[int, dict, dict]:
 def event_fields(ev: dict) -> dict:
     """missionviz_msgs/Event `fields` dict for one recording-dict event."""
     fields = {"t": float(ev["t"]), "name": ev["name"], "kind": ev.get("kind", ""),
+              "shape": ev.get("shape", ""), "color": ev.get("color", ""),
               "position_kind": POSITION_NONE, "ephemeris": {}, "relative": {}}
     pos = ev.get("position")
     if not pos:

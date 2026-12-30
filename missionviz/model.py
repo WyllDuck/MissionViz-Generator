@@ -379,18 +379,32 @@ class Recordable(ABC):
 
 
 class Event(Recordable):
-    """One missionviz_msgs/Event on the reserved /mviz/events topic."""
+    """One missionviz_msgs/Event on the reserved /mviz/events topic.
 
-    def __init__(self, t, name, kind="", position=None):
+    `shape` / `color` style the event's timeline marker (and its kind group
+    in the app): shape is one of circle|square|triangle|diamond|star|cross|
+    pentagon|hexagon, color a CSS hex string ("#rrggbb" or "#rrggbbaa").
+    Empty means "not specified" — the app default applies. The
+    EventStyleRule enforces that all events of the same kind group share
+    the same non-empty shape and color values.
+    """
+
+    def __init__(self, t, name, kind="", position=None, shape="", color=""):
         super().__init__(t)
         self.name = name
         self.kind = kind
         self.position = position  # Position instance or None
+        self.shape = shape
+        self.color = color
 
     def to_dict(self):
         d = {"t": self.t, "name": self.name, "kind": self.kind}
         if self.position is not None:
             d["position"] = self.position.to_dict()
+        if self.shape:
+            d["shape"] = self.shape
+        if self.color:
+            d["color"] = self.color
         return d
 
 
@@ -613,7 +627,8 @@ class Recording:
             rec.add_segment(Segment(s["name"], s["t_start"], s["t_end"]))
         for e in d.get("events", []):
             rec.add_event(Event(e["t"], e["name"], e.get("kind", ""),
-                                position=position_from_dict(e.get("position"))))
+                                position=position_from_dict(e.get("position")),
+                                shape=e.get("shape", ""), color=e.get("color", "")))
         for t in d.get("topics", []):
             rec.add_topic(DataTopic(t["path"], t["type"], t["series"],
                                     name=t.get("name", ""), units=t.get("units", ""),

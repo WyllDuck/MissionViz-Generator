@@ -14,7 +14,21 @@ One `missionviz_msgs/Event` message per event:
 | `t` | seconds since epoch (convenience copy of the stamp) |
 | `name` | e.g. `liftoff`, `staging`, `SECO` |
 | `kind` | free-form string — the timeline **sublevel** grouping (`imported`, `derived`, `milestone`, `configuration`, ...) |
+| `shape` | marker shape name: `circle` · `square` · `triangle` · `diamond` · `star` · `cross` · `pentagon` · `hexagon`; `""` = app default |
+| `color` | CSS hex color (`#rrggbb` or `#rrggbbaa`); `""` = app default |
 | `position_kind` + `ephemeris` / `relative` | **optional location**: `0` = none, `1` = absolute (`EphemerisSample`), `2` = relative to a frame (`RelativeState`) |
+
+### Event styling is defined in the message
+
+`shape` and `color` ride in each Event message, so a recording carries its own
+timeline styling. The app styles events **per kind group** (the timeline
+sublevels), so the generator enforces consistency with the **EventStyleRule**:
+within one `kind` group, all specified (non-empty) `shape` values must be
+identical and all specified `color` values must be identical. Empty values
+mean "not specified" (the app default applies) and may be mixed with
+specified ones. Shape names must be known to the app; colors must be CSS hex.
+User overrides in the app (right-click an event marker) are saved per kind in
+the browser and win over the bag values.
 
 ### Located events
 

@@ -22,8 +22,11 @@ The rules encode the recording format agreed for schema 3.0-bag:
   LifecycleRule)
 - state is active/deactivated (StateRule); everything stays inside the
   recording's time bounds and series are time-ordered (LifecycleRule)
+- event shape/color are defined in the message and must be consistent
+  per kind group (EventStyleRule)
 """
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -271,4 +274,53 @@ class LifecycleRule(Rule):
             cts = [t for t, _ in o.connections]
             if any(b < a for a, b in zip(cts, cts[1:])):
                 out.append(_violation(self, f"object {o.id!r} connection times must be non-decreasing"))
+        return out
+
+
+# Event marker shapes known to the app (frontend/js/state.js SHAPES).
+EVENT_SHAPES = ("circle", "square", "triangle", "diamond", "star", "cross",
+                "pentagon", "hexagon")
+
+_HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$")
+
+
+class EventStyleRule(Rule):
+    """Event styling is defined in the message (Event.shape / Event.color)
+    and must be consistent per kind group: the app styles events per kind
+    (timeline sublevel), so all events of the same kind must share the same
+    non-empty shape and the same non-empty color. Empty values mean "not
+    specified" (the app default applies) and may be mixed with specified
+    ones. Shape names must be known to the app; colors must be CSS hex
+    ("#rrggbb" or "#rrggbbaa")."""
+
+    name = "event-style"
+
+    def check(self, rec: Recording) -> list[Violation]:
+        out = []
+        groups: dict[str, list] = {}
+        for ev in rec.events:
+            groups.setdefault(ev.kind or "", []).append(ev)
+        for kind, evs in groups.items():
+            label = kind or "(no kind)"
+            shapes = {ev.shape for ev in evs if ev.shape}
+            colors = {ev.color for ev in evs if ev.color}
+            if len(shapes) > 1:
+                out.append(_violation(
+                    self, f"event kind {label!r} has conflicting shapes "
+                          f"{sorted(shapes)} — all events of a kind group must "
+                          f"share the same shape"))
+            if len(colors) > 1:
+                out.append(_violation(
+                    self, f"event kind {label!r} has conflicting colors "
+                          f"{sorted(colors)} — all events of a kind group must "
+                          f"share the same color"))
+            for ev in evs:
+                if ev.shape and ev.shape not in EVENT_SHAPES:
+                    out.append(_violation(
+                        self, f"event {ev.name!r} @ t={ev.t}: unknown shape "
+                              f"{ev.shape!r} (one of {list(EVENT_SHAPES)})"))
+                if ev.color and not _HEX_COLOR.match(ev.color):
+                    out.append(_violation(
+                        self, f"event {ev.name!r} @ t={ev.t}: invalid color "
+                              f"{ev.color!r} (expected '#rrggbb' or '#rrggbbaa')"))
         return out

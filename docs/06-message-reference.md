@@ -104,6 +104,8 @@ One message per event on `/mviz/events`. Source:
 | `t` | `float64` | s since epoch | convenience copy of the stamp |
 | `name` | `string` | — | e.g. `liftoff`, `staging`, `SECO` |
 | `kind` | `string` | — | timeline **sublevel** grouping, e.g. `imported`, `derived`, `milestone`, `configuration` |
+| `shape` | `string` | — | marker shape: `circle` · `square` · `triangle` · `diamond` · `star` · `cross` · `pentagon` · `hexagon`; `""` = app default |
+| `color` | `string` | — | CSS hex color `#rrggbb` or `#rrggbbaa`; `""` = app default |
 | `position_kind` | `uint8` | — | optional location: `0` none · `1` ephemeris · `2` relative |
 | `ephemeris` | `missionviz_msgs/EphemerisSample` | — | filled when `position_kind=1` |
 | `relative` | `missionviz_msgs/RelativeState` | — | filled when `position_kind=2` |
@@ -112,11 +114,15 @@ Example (a located event):
 
 ```python
 {"t": 520.0, "name": "SECO", "kind": "imported",
+ "shape": "circle", "color": "#ff9500",
  "position": {"type": "ephemeris", "position": [6.6e6, 0.0, 0.0],
               "frame": 1, "frame_id": "ecef", "object_id": "vehicle"}}
 ```
 
-Model class: `Event(520.0, "SECO", "imported", position=EphemerisPosition((6.6e6, 0.0, 0.0), object_id="vehicle"))`.
+Model class: `Event(520.0, "SECO", "imported", shape="circle", color="#ff9500", position=EphemerisPosition((6.6e6, 0.0, 0.0), object_id="vehicle"))`.
+Styling is validated per kind group by the `EventStyleRule`: all events of
+the same `kind` must share the same non-empty shape and color (see
+[Events and segments](04-events-and-segments.md#event-styling-is-defined-in-the-message)).
 To place an event by **absolute time** instead of `t`, use
 `Recording.add_event_at(absolute, name, kind, position)` or the exported
 helper `t_from_absolute(absolute, epoch)` — both compute `t` as seconds

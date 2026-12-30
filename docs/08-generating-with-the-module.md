@@ -35,7 +35,7 @@ flowchart LR
 | `Recording(name, epoch, duration_s)` | the whole recording; `add_event` / `add_event_at` (absolute time) / `add_segment` / `add_topic` / `add_object`, then `generate(path)` |
 | `MissionObject(id, label, parent)` | an object: `add_snapshot(t, position, geometry, state, ...)` builds its time series; `set_topics` / `connect` / `disconnect` record its **time-varying topic subscriptions** |
 | `DataTopic(path, kind, series, ...)` | a free-form data topic under its own structure; `kind` selects the message type (see [Data topics](03-data-topics.md)) |
-| `Event(t, name, kind, position)` / `Segment(name, t_start, t_end)` | timeline markers (see [Events and segments](04-events-and-segments.md)) |
+| `Event(t, name, kind, position, shape, color)` / `Segment(name, t_start, t_end)` | timeline markers; `shape`/`color` style the marker and must be consistent per kind group (`EventStyleRule`) — see [Events and segments](04-events-and-segments.md) |
 | `EphemerisPosition(...)` / `RelativePosition(...)` | the only two possible positions — absolute or relative (see [Objects](02-objects.md)). Each snapshot takes the position it has **at that time**: switching between them mid-recording (and changing a relative position's `reference_id`) is legal — the reader splits the object's position into per-segment virtual topics (see [Changing position kind and reference frame mid-recording](02-objects.md#changing-position-kind-and-reference-frame-mid-recording)) |
 | `PrimitiveGeometry(...)` / `MeshGeometry(...)` | RViz-style marker geometry: cube/sphere/cylinder/... primitives or a mesh file address |
 | `State.ACTIVE` / `State.DEACTIVATED` | object alive/dead state on a snapshot |
@@ -150,11 +150,13 @@ rec.add_topic(DataTopic("/aero/Cd", "matrix",
 ### An event with a relative location
 
 Events can carry either position message — here the staging event is located
-10 m ahead in the vehicle's body frame:
+10 m ahead in the vehicle's body frame. `shape`/`color` style the marker and
+must be consistent within the kind group (`EventStyleRule`):
 
 ```python
 rec.add_event(Event(150.0, "staging", "configuration",
-                    position=RelativePosition("vehicle", "booster", (10.0, 0.0, 0.0))))
+                    position=RelativePosition("vehicle", "booster", (10.0, 0.0, 0.0)),
+                    shape="diamond", color="#af52de"))
 ```
 
 ### An event at an absolute time

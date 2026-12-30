@@ -13,7 +13,7 @@ from pathlib import Path
 from .model import Recording
 from .rules import (Rule, Violation, ReservedNamespaceRule, PositionRule,
                     ObjectTreeRule, ConnectionRule, GeometryRule, StateRule,
-                    LifecycleRule)
+                    LifecycleRule, EventStyleRule)
 from .translator import Translator, Ros1BagTranslator
 
 
@@ -59,7 +59,8 @@ class MissionVizOrchestrator(Orchestrator):
     """The default orchestrator: the full MissionViz rule set + ROS1 .bag."""
 
     DEFAULT_RULES = (ReservedNamespaceRule, PositionRule, ObjectTreeRule,
-                     ConnectionRule, GeometryRule, StateRule, LifecycleRule)
+                     ConnectionRule, GeometryRule, StateRule, LifecycleRule,
+                     EventStyleRule)
 
     def __init__(self, rules: list[Rule] | None = None, translator: Translator | None = None):
         super().__init__(rules if rules is not None else [r() for r in self.DEFAULT_RULES],

@@ -973,6 +973,15 @@ def build_demo_recording() -> dict:
     ]
     events.sort(key=lambda e: e["t"])
 
+    # Event styling is defined in the message and must be consistent per kind
+    # group (EventStyleRule). These values match the app's default assignment
+    # (kind first-occurrence order -> SHAPES/PALETTE), so the demo looks
+    # exactly as before while the styling now rides in the bag.
+    EVENT_STYLE = {"imported": {"shape": "circle", "color": "#ff9500"},
+                   "derived": {"shape": "square", "color": "#ff3b30"}}
+    for ev in events:
+        ev.update(EVENT_STYLE.get(ev["kind"], {}))
+
     segments = [
         {"name": "boost (stage 1)", "t_start": 0.0, "t_end": 150.0},
         {"name": "staging coast", "t_start": 150.0, "t_end": 154.0},

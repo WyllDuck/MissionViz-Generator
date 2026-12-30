@@ -155,6 +155,10 @@ def _read_events(reader, ts, conn, errors) -> list[dict]:
             errors.append(f"event at bag time {ts_ns}: unreadable message ignored")
             continue
         ev = {"t": float(m.t), "name": m.name, "kind": m.kind}
+        if m.shape:
+            ev["shape"] = m.shape
+        if m.color:
+            ev["color"] = m.color
         kind = int(m.position_kind)
         if kind not in (POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE):
             errors.append(f"event {m.name!r}: invalid position_kind {kind} — position ignored")
@@ -619,6 +623,10 @@ class BagReader:
                     self._error(f"event at bag time {ts_ns}: unreadable message ignored")
                     continue
                 ev = {"t": float(m.t), "name": m.name, "kind": m.kind}
+                if m.shape:
+                    ev["shape"] = m.shape
+                if m.color:
+                    ev["color"] = m.color
                 pos = _event_position(m)
                 if pos is not None:
                     ev["position"] = pos
