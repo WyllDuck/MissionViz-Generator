@@ -51,7 +51,7 @@ replaces the previous state of the same object id:
 | `id` | unique object id (used in reserved topic paths) |
 | `label` | display name |
 | `parent` | object-tree parent id, `""` = root — **not** the TF tree |
-| `state` | `STATE_ACTIVE = 0` / `STATE_DEACTIVATED = 1` |
+| `state` | `STATE_ACTIVE = 0` · `STATE_IDLE = 2` (proposed, see [Idle](#idle--alive-but-not-drawn)) · `STATE_DEACTIVATED = 1` |
 | `position_kind` | `POSITION_NONE = 0` · `POSITION_EPHEMERIS = 1` · `POSITION_RELATIVE = 2` |
 | `ephemeris` | absolute state (`EphemerisSample`) — filled when `position_kind = 1` |
 | `relative` | local state (`RelativeState`) — filled when `position_kind = 2` |
@@ -63,7 +63,11 @@ replaces the previous state of the same object id:
 stateDiagram-v2
     [*] --> Active: first snapshot (object is born)
     Active --> Active: further ACTIVE snapshots (updates)
+    Active --> Idle: snapshot with state = IDLE (proposed)
+    Idle --> Idle: further IDLE snapshots
+    Idle --> Active: later ACTIVE snapshot (back to full drawing)
     Active --> Deactivated: snapshot with state = DEACTIVATED
+    Idle --> Deactivated: snapshot with state = DEACTIVATED
     Deactivated --> Active: later ACTIVE snapshot (reactivation clears "died")
     Deactivated --> [*]: end of recording
 ```
@@ -73,13 +77,58 @@ stateDiagram-v2
   drawing it (its last position stays followable).
 - Reactivation is allowed: a later `ACTIVE` snapshot clears the death.
 
+### Idle — alive but not drawn
+
+> **Specified in the format, implementation pending** — the `STATE_IDLE`
+> constant, reader handling and app behavior described here are the agreed
+> semantics; the code does not implement them yet.
+
+An object can be **idle**: for a period of time it temporarily stops existing
+*in the views*, but it **remains alive** and can be brought back to full
+activity later. Idle is an **object state** — it belongs to the object, not
+to any topic:
+
+- **Alive, not dead**: idle periods do not affect **born**/**died** — only a
+  `DEACTIVATED` snapshot kills an object. An idle object can return to
+  `ACTIVE` with a later snapshot (no death, no rebirth).
+- **Earthview**: an idle object is **not drawn** — no track/trajectory, no
+  marker, no model, no label — **even if the object is real and its position
+  topic is still connected and emitting**. The position data keeps existing
+  in the recording; the object simply is not plotted while idle.
+- **Lesser importance**: idle marks the object as present in the recording
+  but de-emphasized (e.g. dimmed in the timeline) — exact presentation in
+  the other views is an app-side follow-up.
+- **Not topic silence**: idle is independent from a topic going **dark**
+  ([Data topics](03-data-topics.md#dark-periods)) — dark means *a topic
+  sends no messages*; idle means *an object is not drawn*. The two are
+  separate declarations and can co-occur.
+
+**Example — docking and travelling together.** A shuttle docks with a
+mothership, travels with it to another celestial body, and decouples later.
+During the joint trip the mothership dominates and the shuttle is idle:
+
+```text
+mothership:  •———————————————————————————•        ACTIVE the whole time
+shuttle:     •——————•                •——————•        ACTIVE → IDLE → ACTIVE
+             undock  dock            decoupling
+             docked / travelling together → idle
+
+earthview:   shuttle track drawn … then NOTHING while idle … drawn again
+             (its position topic stays connected the whole time)
+```
+
+While docked, the shuttle's own topics may also go **dark** (it stops
+emitting) — but that is a per-topic declaration, separate from the object's
+idle state: the object-level effect is that the shuttle is not plotted,
+regardless of what its topics do.
+
 ## Abstract vs real objects
 
 | | Abstract object | Real object |
 |---|---|---|
 | `position_kind` | `POSITION_NONE` (0) | `POSITION_EPHEMERIS` (1) or `POSITION_RELATIVE` (2) |
 | Position | none required | **required** — only the two missionviz position messages |
-| On the map | never drawn | drawn (track, marker, model, label) |
+| On the map | never drawn | drawn while ACTIVE (track, marker, model, label); idle real objects are not drawn (see [Idle](#idle--alive-but-not-drawn)) |
 | Geometry | none | optional marker |
 | Examples | `telecom_net`, `electrical_grid` (aggregate/shared topic views) | `vehicle`, `booster`, `boat`, `electronics_bay`, `antenna` |
 

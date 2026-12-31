@@ -380,19 +380,19 @@ def _read_topics(reader, ts, connections, meta, epoch_ns, errors) -> tuple[list[
                        "t_start": float(ti.t_start), "t_end": float(ti.t_end),
                        "const": bool(ti.const), "interp": ti.interp,
                        "max_points": int(ti.max_points), "series": series})
-        idle = _idle_pairs(ti)
-        if idle:
-            topics[-1]["idle"] = idle
+        dark = _dark_pairs(ti)
+        if dark:
+            topics[-1]["dark"] = dark
     return topics, declared
 
 
-def _idle_pairs(ti) -> list[list[float]]:
-    """TopicInfo.idle (flat float64[] pairs) -> [[t1, t2], ...]; [] when unset.
+def _dark_pairs(ti) -> list[list[float]]:
+    """TopicInfo.dark (flat float64[] pairs) -> [[t1, t2], ...]; [] when unset.
 
     Malformed flat lists (odd length, non-finite) are ignored defensively —
-    generation-time validation (IdleRule) is what enforces well-formedness.
+    generation-time validation (DarkRule) is what enforces well-formedness.
     """
-    raw = getattr(ti, "idle", None)
+    raw = getattr(ti, "dark", None)
     if raw is None:
         return []
     flat = [float(v) for v in raw]  # ndarray or list
@@ -936,9 +936,9 @@ class BagReader:
                 "const": bool(ti.const), "interp": ti.interp,
                 "max_points": int(ti.max_points),
             })
-            idle = _idle_pairs(ti)
-            if idle:
-                topics[-1]["idle"] = idle
+            dark = _dark_pairs(ti)
+            if dark:
+                topics[-1]["dark"] = dark
         declared = {t["path"] for t in topics}
         for path, conn in sorted(self.connections.items()):
             if path in (META_TOPIC, EVENTS_TOPIC, OBJECTS_TOPIC) or _CONNECTIONS_RE.match(path):

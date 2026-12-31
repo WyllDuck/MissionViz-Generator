@@ -45,7 +45,7 @@ from .model import (Recording, MissionObject, Snapshot, DataTopic, Event, Segmen
                     position_from_dict, geometry_from_dict, t_from_absolute)
 from .rules import (Rule, Violation, ReservedNamespaceRule, PositionRule,
                     ObjectTreeRule, ConnectionRule, GeometryRule, StateRule,
-                    LifecycleRule, EventStyleRule, IdleRule)
+                    LifecycleRule, EventStyleRule, DarkRule)
 from .orchestrator import Orchestrator, MissionVizOrchestrator, RuleViolationError
 from .translator import Translator, Ros1BagTranslator, Rosbag, write_bag
 from .reader import read_bag, BagReader
@@ -59,7 +59,7 @@ __all__ = [
     "position_from_dict", "geometry_from_dict", "t_from_absolute",
     # rules + orchestrator
     "Rule", "Violation", "ReservedNamespaceRule", "PositionRule", "ObjectTreeRule",
-    "ConnectionRule", "GeometryRule", "StateRule", "LifecycleRule", "EventStyleRule", "IdleRule",
+    "ConnectionRule", "GeometryRule", "StateRule", "LifecycleRule", "EventStyleRule", "DarkRule",
     "Orchestrator", "MissionVizOrchestrator", "RuleViolationError",
     # translator (write) + reader (read back)
     "Translator", "Ros1BagTranslator", "Rosbag", "write_bag", "read_bag", "BagReader",

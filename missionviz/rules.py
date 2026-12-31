@@ -24,8 +24,8 @@ The rules encode the recording format agreed for schema 3.0-bag:
   recording's time bounds and series are time-ordered (LifecycleRule)
 - event shape/color are defined in the message and must be consistent
   per kind group (EventStyleRule)
-- topic idle periods mark real gaps between consecutive messages; boundaries
-  must be sample times and no sample may fall inside (IdleRule)
+- topic dark periods mark real gaps between consecutive messages; boundaries
+  must be sample times and no sample may fall inside (DarkRule)
 """
 
 import re
@@ -328,31 +328,33 @@ class EventStyleRule(Rule):
         return out
 
 
-class IdleRule(Rule):
-    """Topic idle periods (TopicInfo.idle / DataTopic.idle): a list of
+class DarkRule(Rule):
+    """Topic dark periods (TopicInfo.dark / DataTopic.dark): a list of
     (t1, t2) intervals during which the topic sends NO message. Strict
     semantics: each boundary must be an actual sample time of the topic and
-    no sample may fall strictly between the two boundaries — an idle
+    no sample may fall strictly between the two boundaries — a dark
     interval marks a real gap between two consecutive messages, so readers
     must not interpolate or hold values across it. Intervals must be well
     defined (t1 < t2, inside the recording bounds), time-ordered and
     non-overlapping. Structure (pairs of finite numbers) is validated by
-    DataTopic at construction time."""
+    DataTopic at construction time. Dark is TOPIC-level silence —
+    distinct from an object's idle state (Object.msg), which keeps the
+    object alive but draws nothing on the map."""
 
-    name = "idle"
+    name = "dark"
     EPS = 1e-9
 
     def check(self, rec: Recording) -> list[Violation]:
         out = []
         dur = rec.duration_s
         for topic in rec.topics:
-            idle = getattr(topic, "idle", None) or []
-            if not idle:
+            dark = getattr(topic, "dark", None) or []
+            if not dark:
                 continue
             samples = [float(t) for t in topic.series["t"]]
             prev_t2 = None
-            for idx, (t1, t2) in enumerate(idle):
-                where = f"topic {topic.path!r} idle interval #{idx + 1} ({t1}, {t2})"
+            for idx, (t1, t2) in enumerate(dark):
+                where = f"topic {topic.path!r} dark interval #{idx + 1} ({t1}, {t2})"
                 if not t1 < t2:
                     out.append(_violation(
                         self, f"{where}: ill-defined interval — need t1 < t2"))
@@ -362,19 +364,19 @@ class IdleRule(Rule):
                         self, f"{where}: outside the recording bounds [0, {dur}] s"))
                 if prev_t2 is not None and t1 < prev_t2 - self.EPS:
                     out.append(_violation(
-                        self, f"{where}: idle intervals must be time-ordered and "
+                        self, f"{where}: dark intervals must be time-ordered and "
                               f"non-overlapping (previous interval ends at t={prev_t2})"))
                 prev_t2 = t2
                 for boundary in (t1, t2):
                     if not any(abs(boundary - s) <= self.EPS for s in samples):
                         out.append(_violation(
                             self, f"{where}: boundary t={boundary} is not a sample time "
-                                  f"of the topic — idle boundaries need a topic message "
+                                  f"of the topic — dark boundaries need a topic message "
                                   f"defined to be valid"))
                 for s in samples:
                     if t1 + self.EPS < s < t2 - self.EPS:
                         out.append(_violation(
-                            self, f"{where}: sample at t={s} falls inside the idle "
-                                  f"period — a topic cannot send messages while idle"))
+                            self, f"{where}: sample at t={s} falls inside the dark "
+                                  f"period — a topic cannot send messages while dark"))
                         break
         return out

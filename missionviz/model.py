@@ -426,9 +426,9 @@ class DataTopic:
     `kind` selects the display kind and ROS message type (scalar, text,
     quaternion, matrix, ephemeris, relative_state); `series` is
     a dict with a "t" column plus the value columns (numpy arrays welcome).
-    `idle` is an optional list of (t1, t2) pairs — periods during which the
+    `dark` is an optional list of (t1, t2) pairs — periods during which the
     topic sends no message; each boundary must be an actual sample time and
-    no sample may fall strictly between them (enforced by the IdleRule), so
+    no sample may fall strictly between them (enforced by the DarkRule), so
     readers know not to interpolate across the gap.
     """
 
@@ -437,7 +437,7 @@ class DataTopic:
 
     def __init__(self, path, kind, series, *, name="", units="", frame="",
                  t_start=None, t_end=None, const=False, interp="", max_points=0,
-                 idle=None):
+                 dark=None):
         if kind not in self.KINDS:
             raise ValueError(f"unknown topic kind {kind!r} (one of {self.KINDS})")
         if "t" not in series:
@@ -454,23 +454,23 @@ class DataTopic:
         self.const = bool(const)
         self.interp = interp
         self.max_points = int(max_points)
-        # Idle periods: [(t1, t2), ...] during which the topic sends no
+        # Dark periods: [(t1, t2), ...] during which the topic sends no
         # message. Structure is validated here (well-defined pairs of finite
         # numbers); semantics (boundaries are real sample times, no samples
         # strictly inside, ordering, overlap, bounds) are enforced by the
-        # IdleRule at generate() time.
-        self.idle = []
-        for entry in (idle or []):
+        # DarkRule at generate() time.
+        self.dark = []
+        for entry in (dark or []):
             try:
                 a, b = entry
             except (TypeError, ValueError):
-                raise ValueError(f"topic {path!r}: idle entries must be (t1, t2) "
+                raise ValueError(f"topic {path!r}: dark entries must be (t1, t2) "
                                  f"pairs, got {entry!r}") from None
             a, b = float(a), float(b)
             if not (math.isfinite(a) and math.isfinite(b)):
-                raise ValueError(f"topic {path!r}: idle times must be finite, "
+                raise ValueError(f"topic {path!r}: dark times must be finite, "
                                  f"got ({a}, {b})")
-            self.idle.append((a, b))
+            self.dark.append((a, b))
 
     def to_dict(self):
         d = {"path": self.path, "name": self.name, "type": self.kind,
@@ -478,8 +478,8 @@ class DataTopic:
              "t_start": self.t_start, "t_end": self.t_end,
              "const": self.const, "interp": self.interp,
              "max_points": self.max_points, "series": self.series}
-        if self.idle:
-            d["idle"] = [[a, b] for a, b in self.idle]
+        if self.dark:
+            d["dark"] = [[a, b] for a, b in self.dark]
         return d
 
 
@@ -661,7 +661,7 @@ class Recording:
                                     t_end=t.get("t_end"), const=t.get("const", False),
                                     interp=t.get("interp", ""),
                                     max_points=t.get("max_points", 0),
-                                    idle=t.get("idle")))
+                                    dark=t.get("dark")))
         for o in d.get("objects", []):
             obj = MissionObject(o["id"], o.get("label"), o.get("parent"))
             for s in o.get("samples", []):
