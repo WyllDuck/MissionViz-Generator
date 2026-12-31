@@ -42,8 +42,9 @@ tree while its position edge also references `vehicle`.
 
 ## Anatomy of one snapshot
 
-Each message on `/mviz/objects` is a **full snapshot** — a new snapshot
-replaces the previous state of the same object id:
+Each message on `/mviz/objects` is a **full snapshot**: one message carries
+the object's state at one instant, and a new snapshot **updates** the
+previous state of the same object id (field-by-field behavior below):
 
 | Field | Meaning |
 |---|---|
@@ -56,6 +57,73 @@ replaces the previous state of the same object id:
 | `ephemeris` | absolute state (`EphemerisSample`) — filled when `position_kind = 1` |
 | `relative` | local state (`RelativeState`) — filled when `position_kind = 2` |
 | `has_geometry` + `geometry` | RViz-style `visualization_msgs/Marker` 3D representation |
+
+### Snapshot vs a data-topic message
+
+A snapshot **is** a topic message — on the reserved topic `/mviz/objects`.
+The difference is the **semantics**, not the transport:
+
+| | Data-topic message (e.g. `/telecom/link_quality`) | Object snapshot (`/mviz/objects`) |
+|---|---|---|
+| Carries | one measurement of one topic — a single sample `(t, v)` | the object's state at one instant — id, label, parent, state, position, geometry together |
+| Series semantics | **accumulate**: every message adds one data point; the value at *t* comes from sampling rules (nearest sample, step/hold, [dark gaps](03-data-topics.md#dark-periods)) | **update**: every message updates the object's current state; the state at *t* is the result of all snapshots up to *t* — nothing is interpolated between snapshots |
+| Answers | "what was this topic's value at time *t*?" | "what was this object's state at time *t*?" |
+| Analogy | sensor readings in a time series | keyframes / save files — full state, updated wholesale |
+
+```text
+/telecom/link_quality (data topic)              /mviz/objects (snapshots)
+t=0.0   Float64(-80.0)  → sample 1              t=0.0   Object(id="vehicle", label="Vehicle",
+t=1.0   Float64(-75.0)  → sample 2                        state=ACTIVE, ephemeris={...},
+t=2.0   Float64(-73.0)  → sample 3                        geometry=cylinder{...}
+                                                          → born at t=0, drawn on the map
+                                               t=481.0 Object(id="vehicle", state=DEACTIVATED)
+                                                          → died at t=481: this snapshot updates
+                                                            the state; no longer drawn
+
+The topic series grows by accumulation (3 samples and counting).
+The object has exactly ONE current state at any moment — each snapshot
+updates it.
+```
+
+### How each field behaves across snapshots
+
+| Field | Behavior |
+|---|---|
+| `header.stamp` | the snapshot's own time (absolute: epoch + t) |
+| `state` | **per snapshot** — applies from this snapshot until the next; `DEACTIVATED` kills the object (`died`), a later `ACTIVE` revives it (reactivation clears `died`); an invalid value is a parse error and the previous state is kept |
+| `position_kind` + `ephemeris`/`relative` | **per snapshot** — each positioned snapshot adds one position sample; contiguous runs sharing kind + reference frame form the position **segments** (see [Changing position kind and reference frame mid-recording](#changing-position-kind-and-reference-frame-mid-recording)); `POSITION_NONE` adds no sample |
+| `label`, `parent` | **sticky** — updated only when the snapshot carries a non-empty value; an empty field means "unchanged" |
+| `has_geometry` + `geometry` | **sticky** — updated only when `has_geometry = true`, persists otherwise; an unsupported marker type is a parse error and the geometry is ignored |
+
+### Example: the life of one object in snapshots
+
+```text
+t=0     Object(id="vehicle", label="Vehicle", parent="",
+              state=ACTIVE,
+              ephemeris={position, velocity, orientation, frame=ECEF, ...},
+              has_geometry=true, geometry=cylinder{scale, color})
+        → born at t=0 · label/parent/geometry set · first position sample
+
+t=100   Object(id="vehicle", state=ACTIVE, ephemeris={...new position...})
+        → position update · label, parent and geometry UNCHANGED (sticky:
+          this snapshot carries no label/parent and has_geometry=false)
+
+t=152   Object(id="vehicle", label="Vehicle (spent)", state=ACTIVE,
+              ephemeris={...})
+        → rename: the non-empty label replaces the old one
+
+t=481   Object(id="vehicle", state=DEACTIVATED)
+        → died at t=481 · no longer drawn (this snapshot carries no position)
+
+t=520   Object(id="vehicle", state=ACTIVE, ephemeris={...})
+        → reactivation: died cleared · drawn again from t=520
+```
+
+Derived from this series by the reader: **born** = 0, **died** = 481
+(cleared at 520, so the object ends alive), one position **segment** (all
+samples share kind + frame), and the virtual topic
+`/mviz/objects/vehicle/position` serving the position samples like any
+data topic.
 
 ## Alive and dead: the state lifecycle
 
