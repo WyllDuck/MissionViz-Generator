@@ -31,11 +31,11 @@ tree — comes out of the topics stored in that one file.
 | # | Document | What it explains |
 |---|---|---|
 | 1 | [Anatomy of a recording](01-anatomy-of-a-recording.md) | The topic layout inside the file: the reserved `/mviz/` namespace vs your own data topics, and what each reserved topic carries |
-| 2 | [Objects](02-objects.md) | The object model: snapshots, the object tree vs the position/TF tree, alive/dead states, abstract vs real objects, positions, geometry, and topic connections |
+| 2 | [Objects](02-objects.md) | The object model: snapshots, the object tree vs the position/TF tree, alive/dead/idle states, abstract vs real objects, **generated position topics** (proposed redesign), geometry, and topic connections |
 | 3 | [Data topics](03-data-topics.md) | Free-form topic paths, the kind → ROS message type table, series columns, catalog metadata, **constants vs regular topics**, the `interp` flag (values in use and consumers), and **dark periods** (silent gaps between messages) |
 | 4 | [Events and segments](04-events-and-segments.md) | Timeline markers: events (with kinds, optional locations) and segments (named mission phases) |
 | 5 | [Time, frames and encoding](05-time-frames-encoding.md) | Epoch and `t`, absolute message stamps, reference frames, quaternion order, and the binary wire encoding the app uses to read series |
-| 6 | [Message reference](06-message-reference.md) | The eight `missionviz_msgs` messages field by field — every parameter with type, units and definition, plus an example per message, and the standard ROS messages used for data topics |
+| 6 | [Message reference](06-message-reference.md) | The `missionviz_msgs` messages field by field — every parameter with type, units and definition, plus an example per message (incl. the proposed `PositionRef` link message), and the standard ROS messages used for data topics |
 | 7 | [Message extensions (planned)](07-message-extensions.md) | Messages planned for incorporation — video, sound, lines, dots, polygons, vectors, 2D/3D shapes, int/float/string — each with the standard ROS/RViz message that would carry it, parameter tables and examples; plus a list of other candidates |
 | 8 | [Generating with the module](08-generating-with-the-module.md) | The `missionviz` Python module: define data with classes → `generate()` (rules → translator), and read a `.bag` back with `read_bag()` / `Recording.from_bag()` to inspect, modify and re-generate |
 

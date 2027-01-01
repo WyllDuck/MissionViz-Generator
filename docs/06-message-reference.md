@@ -143,10 +143,8 @@ update; a new snapshot updates the previous state of the same `id`. Source:
 | `label` | `string` | — | display name |
 | `parent` | `string` | — | object-tree parent id, `""` = root — **not** the position/TF tree |
 | `state` | `uint8` | — | `0` ACTIVE · `1` DEACTIVATED — deactivation kills the object (born = first snapshot, died = last deactivation) · `2` IDLE **proposed** — alive but not drawn on the map (see [Objects](02-objects.md#idle--alive-but-not-drawn)) |
-| `position_kind` | `uint8` | — | `0` NONE (abstract object: no position, never drawn on the map) · `1` EPHEMERIS · `2` RELATIVE — only the two missionviz position messages are possible |
-| `ephemeris` | `missionviz_msgs/EphemerisSample` | — | filled when `position_kind=1` |
-| `relative` | `missionviz_msgs/RelativeState` | — | filled when `position_kind=2` |
 | `has_geometry` | `bool` | — | `false` → no 3D representation |
+| position | — | — | **not in the message** (proposed redesign) — stored as generated topics under `/mviz/position/<id>`, linked via `/mviz/objects/<id>/position` (see [Objects](02-objects.md#generated-position-topics-stored-declared-linked-by-address)) |
 | `geometry` | `visualization_msgs/Marker` | — | RViz-style marker (fields below) |
 
 Geometry (`visualization_msgs/Marker`) fields in use:
@@ -164,14 +162,27 @@ Example (one snapshot inside an object entry — the dict wraps samples as
 
 ```python
 {"t": 0.0, "state": 0,
- "position": {"type": "ephemeris", "position": [6.5e6, 0.0, 0.0],
-              "frame": 1, "frame_id": "ecef", "object_id": "vehicle"},
  "geometry": {"type": "cylinder", "scale": [5.0, 5.0, 20.0],
               "color": [0.8, 0.8, 0.9, 1.0]}}
 ```
 
 Model classes: `MissionObject("vehicle", "Vehicle")` +
 `add_snapshot(0.0, position=EphemerisPosition(...), geometry=PrimitiveGeometry("cylinder", scale=(5.0, 5.0, 20.0)))`.
+
+## `PositionRef` — object → position topic link (proposed)
+
+A **time series** on `/mviz/objects/<id>/position` — one record per link
+change; the active record at *t* is the latest at or before *t*. Proposed
+source: `missionviz_msgs/msg/PositionRef.msg`.
+
+| Parameter | Type | Units | Definition |
+|---|---|---|---|
+| `header` | `std_msgs/Header` | — | `stamp` = change time (absolute) |
+| `topic` | `string` | — | full address of the active generated position topic, e.g. `/mviz/position/vehicle/2`; `""` = no position from this time on |
+
+Same full-record-at-change-time pattern as `TopicList` connections: every
+change recorded at its timestamp, non-decreasing times, no identical
+re-records. See [Objects](02-objects.md#generated-position-topics-stored-declared-linked-by-address).
 
 ## `TopicList` — per-object topic connections
 
@@ -203,8 +214,8 @@ Model classes: `obj.connect(0.0, "/propulsion/thrust", "/telecom/link")` then
 
 ## `EphemerisSample` — absolute position and attitude
 
-Used for object positions (`position_kind=1`), event locations, and
-`ephemeris` data topics. Source:
+Used for generated object position topics (`/mviz/position/<id>`, proposed redesign),
+event locations, and `ephemeris` data topics. Source:
 [`missionviz_msgs/msg/EphemerisSample.msg`](../missionviz_msgs/msg/EphemerisSample.msg).
 
 | Parameter | Type | Units | Definition |
@@ -234,8 +245,8 @@ Model class: `EphemerisPosition((3852570.0, -5075574.0, 276350.0), velocity=(0.0
 
 ## `RelativeState` — relative position and attitude
 
-Used for object positions (`position_kind=2`), event locations, and
-`relative_state` data topics (the `/tf/...` edges of the position/TF tree).
+Used for generated object position topics (`/mviz/position/<id>/n`, proposed redesign),
+event locations, and `relative_state` data topics (the `/tf/...` edges of the position/TF tree).
 Source:
 [`missionviz_msgs/msg/RelativeState.msg`](../missionviz_msgs/msg/RelativeState.msg).
 
