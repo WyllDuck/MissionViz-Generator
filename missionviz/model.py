@@ -14,6 +14,16 @@ the orchestrator polices the MissionViz rules and the translator writes the
 
 `to_dict()` on every class produces exactly the recording-dict shape the
 translator's `write_bag()` consumes.
+
+Position storage: users give each snapshot the position it has at that time
+(`add_snapshot(t, position=...)`, any rate) — the API is unchanged. At
+`to_dict()`/`generate()` time the module extracts the position series into
+generated, STORED topics under /mviz/position/<id>[/n] (one per position
+segment, declared in /mviz/meta) and links the object to them by address
+through position_refs records (written as PositionRef messages on
+/mviz/objects/<id>/position). Object snapshots are emitted only on change
+(born, label, parent, state, geometry) — position-only updates produce no
+Object message.
 """
 
 from abc import ABC, abstractmethod
@@ -23,7 +33,7 @@ import math
 
 from missionviz_msgs.bagio import (STATE_ACTIVE, STATE_DEACTIVATED,
                                    POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE,
-                                   MARKER_TYPES, normalize_path)
+                                   MARKER_TYPES, normalize_path, position_topic)
 from missionviz_msgs.types import epoch_to_ns
 
 
@@ -437,7 +447,7 @@ class DataTopic:
 
     def __init__(self, path, kind, series, *, name="", units="", frame="",
                  t_start=None, t_end=None, const=False, interp="", max_points=0,
-                 dark=None):
+                 dark=None, generated=False):
         if kind not in self.KINDS:
             raise ValueError(f"unknown topic kind {kind!r} (one of {self.KINDS})")
         if "t" not in series:
@@ -454,6 +464,7 @@ class DataTopic:
         self.const = bool(const)
         self.interp = interp
         self.max_points = int(max_points)
+        self.generated = bool(generated)  # system-generated position topic
         # Dark periods: [(t1, t2), ...] during which the topic sends no
         # message. Structure is validated here (well-defined pairs of finite
         # numbers); semantics (boundaries are real sample times, no samples
@@ -480,6 +491,8 @@ class DataTopic:
              "max_points": self.max_points, "series": self.series}
         if self.dark:
             d["dark"] = [[a, b] for a, b in self.dark]
+        if self.generated:
+            d["generated"] = True
         return d
 
 
@@ -496,14 +509,126 @@ class Snapshot(Recordable):
         self.parent = parent
 
     def to_dict(self):
+        # Position is NOT part of the snapshot dict shape: it is stored in
+        # the generated position topics (see MissionObject.position_samples).
         d = {"t": self.t, "state": int(self.state),
-             "position": self.position.to_dict() if self.position is not None else None,
              "geometry": self.geometry.to_dict() if self.geometry is not None else None}
         if self.label is not None:
             d["label"] = self.label
         if self.parent is not None:
             d["parent"] = self.parent
         return d
+
+
+# ---------------------------------------------------------------------------
+# Position storage helpers — generated topics + link records
+# ---------------------------------------------------------------------------
+
+_EPHEMERIS_METADATA = ("frame", "time_system", "center_body", "propagator",
+                       "object_id", "frame_id")
+_RELATIVE_METADATA = ("frame_type", "reference_id", "target_id", "frame_id")
+
+
+def _collapse(values):
+    """One scalar when every sample agrees, else the per-sample list
+    (mirrors the reader's series decoding)."""
+    if not values:
+        return []
+    first = values[0]
+    return first if all(v == first for v in values) else list(values)
+
+
+def _position_segment_key(pos: Position):
+    """Segment identity of a position sample: kind only for ephemeris
+    (frame may vary per sample inside a segment), kind + reference identity
+    for relative positions."""
+    if isinstance(pos, RelativePosition):
+        return ("relative", pos.reference_id, pos.target_id,
+                pos.frame_type, pos.frame_id)
+    return ("ephemeris",)
+
+
+def _generated_topic_dict(obj_id: str, index: int, run: list) -> dict:
+    """The recording-dict entry for one stored generated position topic
+    (one position segment of one object)."""
+    first = run[0][1]
+    ts = [t for t, _ in run]
+    if isinstance(first, EphemerisPosition):
+        kind, units = "ephemeris", "m,m/s,m/s^2"
+        series = {
+            "t": ts,
+            "position": [list(p.position) for _, p in run],
+            "velocity": [list(p.velocity) for _, p in run],
+            "acceleration": [list(p.acceleration) for _, p in run],
+            "orientation": [list(p.orientation) for _, p in run],
+            "angular_velocity": [list(p.angular_velocity) for _, p in run],
+            "covariance": [list(p.covariance) for _, p in run],
+            "frame": _collapse([p.frame for _, p in run]),
+            "time_system": _collapse([p.time_system for _, p in run]),
+            "center_body": _collapse([p.center_body for _, p in run]),
+            "propagator": _collapse([p.propagator for _, p in run]),
+            "object_id": _collapse([p.object_id for _, p in run]),
+            "frame_id": _collapse([p.frame_id for _, p in run]),
+        }
+    else:
+        kind, units = "relative_state", "m,m/s,1"
+        series = {
+            "t": ts,
+            "position": [list(p.position) for _, p in run],
+            "velocity": [list(p.velocity) for _, p in run],
+            "orientation": [list(p.orientation) for _, p in run],
+            "angular_velocity": [list(p.angular_velocity) for _, p in run],
+            "covariance": [list(p.covariance) for _, p in run],
+            "frame_type": _collapse([p.frame_type for _, p in run]),
+            "reference_id": _collapse([p.reference_id for _, p in run]),
+            "target_id": _collapse([p.target_id for _, p in run]),
+            "frame_id": _collapse([p.frame_id for _, p in run]),
+        }
+    return {"path": position_topic(obj_id, index),
+            "name": "position" if index == 1 else f"position #{index}",
+            "type": kind, "units": units, "frame": first.frame_id,
+            "t_start": ts[0], "t_end": ts[-1],
+            "const": False, "interp": "", "max_points": 0,
+            "series": series, "generated": True}
+
+
+def _series_row(series: dict, name: str, i: int, n: int, default=None):
+    """Row `i` of a series column that may be collapsed to a scalar."""
+    v = series.get(name, default)
+    if isinstance(v, list) and len(v) == n:
+        return v[i]
+    return v
+
+
+def _position_from_series_row(td: dict, i: int):
+    """Rebuild a Position model object from row `i` of a generated
+    position topic dict (used by Recording.from_dict)."""
+    s = td["series"]
+    n = len(s["t"])
+    if td["type"] == "ephemeris":
+        return EphemerisPosition(
+            _series_row(s, "position", i, n),
+            velocity=_series_row(s, "velocity", i, n, (0.0, 0.0, 0.0)),
+            acceleration=_series_row(s, "acceleration", i, n, (0.0, 0.0, 0.0)),
+            orientation=_series_row(s, "orientation", i, n, (1.0, 0.0, 0.0, 0.0)),
+            angular_velocity=_series_row(s, "angular_velocity", i, n, (0.0, 0.0, 0.0)),
+            covariance=_series_row(s, "covariance", i, n),
+            frame=_series_row(s, "frame", i, n, 1),
+            time_system=_series_row(s, "time_system", i, n, 0),
+            center_body=_series_row(s, "center_body", i, n, "EARTH"),
+            frame_id=_series_row(s, "frame_id", i, n, "ecef"),
+            object_id=_series_row(s, "object_id", i, n, ""),
+            propagator=_series_row(s, "propagator", i, n, ""))
+    return RelativePosition(
+        _series_row(s, "reference_id", i, n, ""),
+        _series_row(s, "target_id", i, n, ""),
+        _series_row(s, "position", i, n),
+        velocity=_series_row(s, "velocity", i, n, (0.0, 0.0, 0.0)),
+        orientation=_series_row(s, "orientation", i, n, (1.0, 0.0, 0.0, 0.0)),
+        angular_velocity=_series_row(s, "angular_velocity", i, n, (0.0, 0.0, 0.0)),
+        covariance=_series_row(s, "covariance", i, n),
+        frame_type=_series_row(s, "frame_type", i, n, 1),
+        frame_id=_series_row(s, "frame_id", i, n))
 
 
 class MissionObject:
@@ -524,12 +649,20 @@ class MissionObject:
         self.parent = parent if parent is not None else ""
         self.snapshots: list[Snapshot] = []
         self.connections: list[tuple[float, list[str]]] = []
+        # Canonical position series: (t, Position) samples. add_snapshot()
+        # appends here when a position is given; from_dict() rebuilds it from
+        # the stored generated topics via the object's position_refs links.
+        # to_dict() segments this series into the stored /mviz/position/<id>
+        # topics + position_refs link records.
+        self.position_samples: list[tuple[float, Position]] = []
 
     def add_snapshot(self, t, position=None, geometry=None, state=State.ACTIVE,
                      label=None, parent=None) -> Snapshot:
         snap = Snapshot(t, position=position, geometry=geometry, state=state,
                         label=label, parent=parent)
         self.snapshots.append(snap)
+        if position is not None:
+            self.position_samples.append((float(t), position))
         return snap
 
     def set_topics(self, t, *paths) -> None:
@@ -574,13 +707,62 @@ class MissionObject:
         new = [p for p in self.topics_at(t) if p not in drop]
         self.set_topics(t, *new)
 
+    def _position_runs(self) -> list[list[tuple[float, Position]]]:
+        """Segment the canonical position series into contiguous runs that
+        share the same position description (kind + reference identity) —
+        the same grouping the format uses for position segments."""
+        runs: list[list[tuple[float, Position]]] = []
+        for sample in self.position_samples:
+            key = _position_segment_key(sample[1])
+            if not runs or _position_segment_key(runs[-1][-1][1]) != key:
+                runs.append([])
+            runs[-1].append(sample)
+        return runs
+
+    def _on_change_samples(self) -> list[dict]:
+        """Snapshot dicts emitted to the bag: ONLY on change. An Object
+        message is written when a non-position field effectively changes
+        (born, label, parent, state, geometry) — position-only updates
+        produce no Object message (their samples live in the generated
+        position topics). Label/parent/geometry are sticky (None = keep the
+        previous effective value), state is per snapshot."""
+        out = []
+        last_key = None
+        last_geom = None
+        for s in self.snapshots:
+            eff_label = s.label if s.label is not None else self.label
+            eff_parent = s.parent if s.parent is not None else self.parent
+            eff_geom = s.geometry.to_dict() if s.geometry is not None else last_geom
+            key = (eff_label, eff_parent, int(s.state), repr(eff_geom))
+            if last_key is not None and key == last_key:
+                continue  # position-only (or redundant) update — no message
+            out.append(s.to_dict())
+            last_key = key
+            if s.geometry is not None:
+                last_geom = eff_geom
+        return out
+
     def to_dict(self):
         d = {"id": self.id, "label": self.label, "parent": self.parent or None,
-             "samples": [s.to_dict() for s in self.snapshots]}
+             "samples": self._on_change_samples()}
+        runs = self._position_runs()
+        if runs:
+            # Link records: one per segment, at the segment's first sample
+            # time, pointing at the segment's stored generated topic.
+            d["position_refs"] = {
+                "t": [run[0][0] for run in runs],
+                "topics": [position_topic(self.id, i) for i in range(1, len(runs) + 1)],
+            }
         if self.connections:
             d["connections"] = {"t": [t for t, _ in self.connections],
                                 "topics": [list(paths) for _, paths in self.connections]}
         return d
+
+    def generated_position_topics(self) -> list[dict]:
+        """The stored generated position topic dicts for this object (one
+        per position segment), declared in /mviz/meta with full TopicInfo."""
+        return [_generated_topic_dict(self.id, i, run)
+                for i, run in enumerate(self._position_runs(), 1)]
 
 
 # ---------------------------------------------------------------------------
@@ -661,14 +843,32 @@ class Recording:
                                     t_end=t.get("t_end"), const=t.get("const", False),
                                     interp=t.get("interp", ""),
                                     max_points=t.get("max_points", 0),
-                                    dark=t.get("dark")))
+                                    dark=t.get("dark"),
+                                    generated=t.get("generated", False)))
+        by_path = {normalize_path(t["path"]): t for t in d.get("topics", [])}
         for o in d.get("objects", []):
             obj = MissionObject(o["id"], o.get("label"), o.get("parent"))
             for s in o.get("samples", []):
-                obj.add_snapshot(s["t"], position=position_from_dict(s.get("position")),
+                # Snapshots carry no position in the dict shape — position
+                # lives in the generated topics, joined below via the links.
+                obj.add_snapshot(s["t"],
                                  geometry=geometry_from_dict(s.get("geometry")),
                                  state=s.get("state", 0), label=s.get("label"),
                                  parent=s.get("parent"))
+            refs = o.get("position_refs")
+            if refs:
+                # Rebuild the canonical position series from the linked
+                # generated topics (link order = time order).
+                for addr in refs.get("topics", []):
+                    if not addr:
+                        continue  # "" record: no position from that time on
+                    td = by_path.get(normalize_path(addr))
+                    if td is None or td.get("type") not in ("ephemeris", "relative_state"):
+                        continue  # dangling/invalid link — ignored (reader reports it)
+                    n = len(td["series"]["t"])
+                    for i in range(n):
+                        obj.position_samples.append(
+                            (float(td["series"]["t"][i]), _position_from_series_row(td, i)))
             conn = o.get("connections")
             if conn:
                 for ct, paths in zip(conn["t"], conn["topics"]):
@@ -685,14 +885,23 @@ class Recording:
 
     # -- output --------------------------------------------------------------
     def to_dict(self) -> dict:
-        """The recording-dict shape consumed by the translator's write_bag()."""
+        """The recording-dict shape consumed by the translator's write_bag().
+
+        Generated position topics are always re-derived from each object's
+        canonical position series (deterministic paths + segmentation), so
+        read→write round-trips reproduce the same topics and link records."""
+        topics = [t.to_dict() for t in self.topics if not t.generated]
+        objects = []
+        for o in self.objects:
+            objects.append(o.to_dict())
+            topics.extend(o.generated_position_topics())
         return {"schema_version": self.SCHEMA_VERSION,
                 "name": self.name, "epoch": self.epoch,
                 "duration_s": float(self.duration_s),
                 "events": [e.to_dict() for e in self.events],
                 "segments": [s.to_dict() for s in self.segments],
-                "topics": [t.to_dict() for t in self.topics],
-                "objects": [o.to_dict() for o in self.objects]}
+                "topics": topics,
+                "objects": objects}
 
     def generate(self, out_path, *, orchestrator=None):
         """Police the rules, then translate this recording to a .bag file.

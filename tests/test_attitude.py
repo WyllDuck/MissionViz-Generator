@@ -70,10 +70,15 @@ def test_attitude_roundtrip_through_the_bag(tmp_path):
     assert list(msgs[1].angular_velocity) == pytest.approx([0.0, 0.0, 0.2])
     assert len(msgs[1].covariance) == 36
 
+    # Object snapshots carry no position anymore: the object's attitude lives
+    # in its generated position topic (/mviz/position/v).
     snaps = read_messages(out, "/mviz/objects")
-    qs = [s.ephemeris.orientation for s in snaps]
+    assert all(not hasattr(s, "ephemeris") for s in snaps)
+    pos_msgs = read_messages(out, "/mviz/position/v")
+    assert len(pos_msgs) == 2
+    qs = [m.orientation for m in pos_msgs]
     assert (qs[0].z, qs[0].w) == pytest.approx((math.sin(math.pi / 8), math.cos(math.pi / 8)))
-    # second snapshot supplied no attitude -> identity default
+    # second position sample supplied no attitude -> identity default
     assert (qs[1].x, qs[1].y, qs[1].z, qs[1].w) == pytest.approx((0.0, 0.0, 0.0, 1.0))
 
 

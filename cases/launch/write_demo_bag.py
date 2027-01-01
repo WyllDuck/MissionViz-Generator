@@ -8,20 +8,21 @@ standalone. The output defaults to this case's own recording next to this
 file; set MVIZ_BAG_OUT to override the output recording path.
 
 The scenario (trajectories, orbit propagation, attitudes, events, segments,
-telemetry) is computed below and emitted directly in the object-based schema:
-absolute and relative positions are carried by full Object snapshots on
-/mviz/objects, telemetry lives in a FLAT catalog of free-form data topics
-outside the reserved /mviz/ namespace, and objects connect to those topics
-through /mviz/objects/<id>/topics TopicList messages (a topic may be
-connected to several objects). Subscriptions are TIME-VARYING: every change
-of an object's topic list during the recording is recorded as a new full-list
-TopicList at the change timestamp. Position snapshots are resampled to a
-deterministic 1 Hz grid; the high-rate ephemeris series are also retained as
-/ephemeris/<object> data topics, and the reader additionally serves each
-intrinsic snapshot position as the virtual /mviz/objects/<id>/position topic.
-The relative-state edge series are retained as /tf/<object> data topics for
-the objects that have one; the electronics bay and the antenna carry their
-relative position only inside their snapshots.
+telemetry) is computed below and emitted in the object-based schema:
+telemetry lives in a FLAT catalog of free-form data topics outside the
+reserved /mviz/ namespace, and objects connect to those topics through
+/mviz/objects/<id>/topics TopicList messages (a topic may be connected to
+several objects). Subscriptions are TIME-VARYING: every change of an object's
+topic list during the recording is recorded as a new full-list TopicList at
+the change timestamp. Object snapshots on /mviz/objects are written ONLY ON
+CHANGE (born / state / geometry); position does not live in them — the module
+stores each object's position series (resampled to a deterministic 1 Hz grid
+here) as generated topics under /mviz/position/<id>, declared in /mviz/meta,
+and links the object to them by address through /mviz/objects/<id>/position
+PositionRef records. The high-rate ephemeris series are also retained as
+/ephemeris/<object> data topics (optional extra telemetry alongside the
+generated position topic), and the relative-state edge series as /tf/<object>
+data topics for the objects that have one.
 
 Scenario (all invented, plausible-looking):
   - stage 1 (booster) burns 0-150 s, MECO-1, staging at 152 s; the booster then
@@ -54,6 +55,8 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from missionviz.translator import write_bag
+from missionviz.model import (Recording, MissionObject, DataTopic, Event, Segment,
+                              position_from_dict, geometry_from_dict)
 
 DT = 0.5          # s
 T = 6000.0        # s, recording duration (ascent ~520 s + ~1.1 orbits after SECO)
@@ -545,7 +548,7 @@ def _snapshot_times(born: float, died: float | None, object_id: str) -> list[tup
     """Return chronological (time, state) pairs for one object's snapshots.
 
     A deactivated object gets a final full snapshot at its exact death time;
-    regular samples strictly precede it, avoiding duplicate virtual-position
+    regular samples strictly precede it, avoiding duplicate position-topic
     timestamps.  Earth retains the single-sample ephemeris semantics.
     """
     if object_id == "earth":
@@ -1230,54 +1233,52 @@ def build_demo_recording() -> dict:
 
     connection_series = {oid: _subscription_series(oid) for oid in connections}
 
-    # ---- objects: snapshots sampled from the position sources ----
-    objects = []
+    # ---- objects: built through the model API -----------------------------
+    # The module applies the position storage design canonically: snapshots
+    # are emitted only on change (born / state / geometry), and each object's
+    # position series (resampled to the 1 Hz snapshot grid here) is stored as
+    # generated /mviz/position/<id> topics with PositionRef link records.
+    rec = Recording("invented-ascent-multipart", EPOCH, T)
+    for s in segments:
+        rec.add_segment(Segment(s["name"], s["t_start"], s["t_end"]))
+    for e in events:
+        rec.add_event(Event(e["t"], e["name"], e.get("kind", ""),
+                            position=position_from_dict(e.get("position")),
+                            shape=e.get("shape", ""), color=e.get("color", "")))
+    for td in topics:
+        rec.add_topic(DataTopic(td["path"], td["type"], td["series"],
+                                name=td.get("name", ""), units=td.get("units", ""),
+                                frame=td.get("frame", ""), t_start=td.get("t_start"),
+                                t_end=td.get("t_end"), const=td.get("const", False),
+                                interp=td.get("interp", ""),
+                                max_points=td.get("max_points", 0),
+                                dark=td.get("dark")))
     for object_id, label, parent, position_kind, born, died in object_specs:
+        obj = MissionObject(object_id, label, parent)
         if position_kind is None:
-            # Abstract objects still need snapshots for the reader to discover
-            # them; POSITION_NONE makes the reader mark them abstract.
-            samples = [
-                {"t": 0.0, "state": 0, "position": None, "geometry": None},
-                {"t": T, "state": 0, "position": None, "geometry": None},
-            ]
-            objects.append({
-                "id": object_id, "label": label, "parent": parent,
-                "samples": samples,
-                "connections": connection_series[object_id],
-            })
-            continue
-
-        timed_samples = _snapshot_times(born, died, object_id)
-        query_t = np.asarray([t for t, _state in timed_samples], dtype=float)
-        series = position_sources[object_id]
-        if position_kind == "ephemeris":
-            positions = _ephemeris_snapshot_position(object_id, series, query_t)
+            # Abstract object: a single born snapshot, no position, no geometry.
+            obj.add_snapshot(0.0)
         else:
-            positions = _relative_snapshot_position(object_id, series, query_t)
-        geometry = GEOMETRY.get(object_id)
-        samples = []
-        for i, ((t, state), position) in enumerate(zip(timed_samples, positions)):
-            sample = {"t": t, "state": state, "position": position}
-            # The reader retains the latest marker, so later snapshots omit it.
-            if i == 0 and geometry is not None:
-                sample["geometry"] = geometry
-            samples.append(sample)
-        objects.append({
-            "id": object_id, "label": label, "parent": parent,
-            "samples": samples,
-            "connections": connection_series[object_id],
-        })
+            timed_samples = _snapshot_times(born, died, object_id)
+            query_t = np.asarray([t for t, _state in timed_samples], dtype=float)
+            series = position_sources[object_id]
+            if position_kind == "ephemeris":
+                positions = _ephemeris_snapshot_position(object_id, series, query_t)
+            else:
+                positions = _relative_snapshot_position(object_id, series, query_t)
+            geometry = GEOMETRY.get(object_id)
+            for i, ((t, state), pos) in enumerate(zip(timed_samples, positions)):
+                obj.add_snapshot(t, position=position_from_dict(pos), state=state,
+                                 geometry=(geometry_from_dict(geometry)
+                                           if i == 0 and geometry is not None else None))
+        conn = connection_series[object_id]
+        for ct, paths in zip(conn["t"], conn["topics"]):
+            obj.set_topics(ct, *paths)
+        rec.add_object(obj)
 
-    return {
-        "schema_version": "3.0-bag",
-        "name": "invented-ascent-multipart",
-        "epoch": EPOCH,
-        "duration_s": T,
-        "events": events,
-        "segments": segments,
-        "topics": topics,
-        "objects": objects,
-    }
+    return rec.to_dict()
+
+
 def validate_demo_recording(rec: dict) -> None:
     """Fail before publication if the schema-3 demo violates its contracts."""
     def require(condition, message):
@@ -1298,7 +1299,8 @@ def validate_demo_recording(rec: dict) -> None:
     require(len(topics) == len(rec["topics"]), "duplicate topic path")
 
     for path, topic in topics.items():
-        require(path.startswith("/") and not path.startswith("/mviz/"),
+        require(path.startswith("/")
+                and (not path.startswith("/mviz/") or topic.get("generated")),
                 f"{path} uses the reserved namespace")
         for key in ("name", "type", "units", "frame", "t_start", "t_end",
                     "const", "interp", "max_points", "series"):
@@ -1363,10 +1365,14 @@ def validate_demo_recording(rec: dict) -> None:
                 f"{object_id} snapshot times not increasing")
         require(times[0] >= 0.0 and times[-1] <= duration,
                 f"{object_id} snapshot outside recording")
-        positioned = [sample for sample in samples if sample.get("position") is not None]
-        abstract = not positioned
+        refs = obj.get("position_refs") or {"t": [], "topics": []}
+        require(len(refs["t"]) == len(refs["topics"]), f"{object_id} invalid position refs")
+        positioned_addrs = [a for a in refs["topics"] if a]
+        abstract = not positioned_addrs
         for sample in samples:
             require(sample.get("state", 0) in (0, 1), f"{object_id} invalid state")
+            require("position" not in sample,
+                    f"{object_id} snapshot carries inline position (moved to generated topics)")
             geometry = sample.get("geometry")
             if geometry is not None:
                 require(not abstract, f"{object_id} abstract object has geometry")
@@ -1375,37 +1381,54 @@ def validate_demo_recording(rec: dict) -> None:
                 require(len(geometry.get("scale", ())) == 3 and
                         len(geometry.get("color", ())) == 4,
                         f"{object_id} invalid marker scale/color")
+        # Every link record must point at a declared generated position topic.
+        for addr in positioned_addrs:
+            require(addr in topics and topics[addr].get("generated"),
+                    f"{object_id} links undeclared/non-generated topic {addr}")
         if abstract:
             require(object_id in ("telecom_net", "electrical_grid"),
                     f"{object_id} unexpectedly abstract")
         else:
             require(object_id not in ("telecom_net", "electrical_grid"),
                     f"{object_id} must be abstract")
-            kinds = {sample["position"]["type"] for sample in positioned}
+            kinds = {topics[a]["type"] for a in positioned_addrs}
             require(len(kinds) == 1, f"{object_id} position kind changed")
-            expected_kind = "relative" if object_id in ("electronics_bay", "antenna") else "ephemeris"
+            expected_kind = ("relative_state" if object_id in ("electronics_bay", "antenna")
+                             else "ephemeris")
             require(kinds == {expected_kind}, f"{object_id} wrong position kind")
-            for sample in positioned:
-                pos = sample["position"]
+
+            def col(series, name):
+                """Per-sample values of a (possibly collapsed) series column."""
+                v = series[name]
+                n = len(series["t"])
+                return v if isinstance(v, list) and len(v) == n else [v] * n
+
+            for addr in positioned_addrs:
+                series = topics[addr]["series"]
                 if expected_kind == "ephemeris":
-                    require(pos.get("frame") == 1 and pos.get("time_system") == 0 and
-                            pos.get("center_body") == "EARTH" and
-                            pos.get("frame_id") == "ecef" and
-                            pos.get("object_id") == object_id,
+                    require(all(f == 1 for f in col(series, "frame")) and
+                            all(ts == 0 for ts in col(series, "time_system")) and
+                            all(c == "EARTH" for c in col(series, "center_body")) and
+                            all(f == "ecef" for f in col(series, "frame_id")) and
+                            all(o == object_id for o in col(series, "object_id")),
                             f"{object_id} invalid ephemeris metadata")
-                    require(len(pos["position"]) == 3 and len(pos["velocity"]) == 3,
+                    pos_col = series["position"]
+                    vel_col = series["velocity"]
+                    require(len(pos_col) == len(series["t"]) and
+                            all(len(p) == 3 for p in pos_col) and
+                            all(len(v) == 3 for v in vel_col),
                             f"{object_id} invalid ephemeris vectors")
                     # Absolute attitude: body frame in ECEF, unit quaternion.
-                    q = pos.get("orientation")
-                    require(q is not None and len(q) == 4 and
-                            abs(sum(x * x for x in q) - 1.0) < 1e-6,
-                            f"{object_id} missing/non-unit ephemeris orientation")
+                    for q in col(series, "orientation"):
+                        require(len(q) == 4 and abs(sum(x * x for x in q) - 1.0) < 1e-6,
+                                f"{object_id} missing/non-unit ephemeris orientation")
                 else:
-                    require(pos.get("reference_id") == "vehicle" and
-                            pos.get("target_id") == object_id and
-                            pos.get("frame_type") == 1,
+                    require(all(r == "vehicle" for r in col(series, "reference_id")) and
+                            all(tg == object_id for tg in col(series, "target_id")) and
+                            all(f == 1 for f in col(series, "frame_type")),
                             f"{object_id} invalid relative metadata")
-                    require(len(pos["position"]) == 3 and len(pos["orientation"]) == 4,
+                    require(all(len(p) == 3 for p in series["position"]) and
+                            all(len(q) == 4 for q in col(series, "orientation")),
                             f"{object_id} invalid relative vectors")
         conn = obj["connections"]
         require(len(conn["t"]) == len(conn["topics"]) and conn["t"],
@@ -1474,8 +1497,9 @@ def validate_demo_recording(rec: dict) -> None:
                 topics[path]["frame"] == "body", f"{path} matrix metadata changed")
     for object_id, offset in (("electronics_bay", [0.0, 0.0, 6.0]),
                               ("antenna", [0.0, 0.0, 7.5])):
-        for sample in objects[object_id]["samples"]:
-            require(np.allclose(sample["position"]["position"], offset, atol=2e-6, rtol=0),
+        gen = topics[f"/mviz/position/{object_id}"]
+        for row in gen["series"]["position"]:
+            require(np.allclose(row, offset, atol=2e-6, rtol=0),
                     f"{object_id} fixed offset changed")
 
     # Deactivation snapshots are exact and final; the kick stage deactivates
@@ -1505,6 +1529,7 @@ def main() -> None:
     write_bag(OUT, rec)
     n_messages = (1 + len(rec["events"])
                   + sum(len(obj["samples"]) for obj in rec["objects"])
+                  + sum(len(obj.get("position_refs", {}).get("t", [])) for obj in rec["objects"])
                   + sum(len(obj["connections"]["t"]) for obj in rec["objects"])
                   + sum(len(topic["series"]["t"]) for topic in rec["topics"]))
     print(f"wrote {OUT} ({OUT.stat().st_size / 1024 / 1024:.1f} MB, "

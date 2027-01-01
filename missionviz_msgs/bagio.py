@@ -12,11 +12,14 @@ Schema 3.0-bag (object-based):
   per-object subtopic /mviz/objects/<id>/topics (missionviz_msgs/TopicList).
 - Objects are a time series of full snapshots on /mviz/objects
   (missionviz_msgs/Object): id, label, parent (object tree, not the TF tree),
-  state (active/deactivated), position (only EphemerisSample/RelativeState;
-  none = abstract object), and an RViz-style visualization_msgs/Marker
+  state (active/deactivated), and an RViz-style visualization_msgs/Marker
   geometry (MESH_RESOURCE file address or CUBE/SPHERE/CYLINDER/... primitives).
-- The reader exposes each positioned object's snapshot position as a VIRTUAL
-  topic at /mviz/objects/<id>/position (convention shared with app/bagstore.py).
+  Snapshots are written only on change; position does NOT live in them.
+- Position is stored in generated topics under /mviz/position/<id>[/n]
+  (EphemerisSample / RelativeState series, declared in /mviz/meta), written
+  by the module at generate() time; the object links to its active position
+  topic through the reserved subtopic /mviz/objects/<id>/position
+  (missionviz_msgs/PositionRef records).
 
 `type` is the display kind (quaternion | scalar | text | matrix | ephemeris |
 relative_state) and maps to a ROS message type via ROS_TYPE_FOR_KIND.
@@ -47,12 +50,16 @@ MARKER_TYPES = {
 }
 MARKER_TYPE_NAMES = {v: k for k, v in MARKER_TYPES.items()}
 
-# Object.msg constants
+# State constants (Object.msg / Event.msg share the position constants)
 STATE_ACTIVE = 0
 STATE_DEACTIVATED = 1
+# Event.msg position-location constants (events keep inline positions)
 POSITION_NONE = 0
 POSITION_EPHEMERIS = 1
 POSITION_RELATIVE = 2
+
+# Generated position topics live under this reserved prefix (system-written).
+POSITION_PREFIX = "/mviz/position"
 
 
 def connections_topic(object_id: str) -> str:
@@ -60,8 +67,15 @@ def connections_topic(object_id: str) -> str:
     return f"{OBJECTS_TOPIC}/{object_id}/topics"
 
 
-def position_topic(object_id: str) -> str:
-    """Virtual topic path under which the reader serves an object's position."""
+def position_topic(object_id: str, segment: int = 1) -> str:
+    """Stored generated position topic path for an object's segment
+    (1-based): /mviz/position/<id>, /mviz/position/<id>/2, ..."""
+    base = f"{POSITION_PREFIX}/{object_id}"
+    return base if segment <= 1 else f"{base}/{segment}"
+
+
+def position_link_topic(object_id: str) -> str:
+    """Reserved per-object subtopic carrying its PositionRef link records."""
     return f"{OBJECTS_TOPIC}/{object_id}/position"
 
 

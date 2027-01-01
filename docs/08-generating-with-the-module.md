@@ -36,7 +36,7 @@ flowchart LR
 | `MissionObject(id, label, parent)` | an object: `add_snapshot(t, position, geometry, state, ...)` builds its time series; `set_topics` / `connect` / `disconnect` record its **time-varying topic subscriptions** |
 | `DataTopic(path, kind, series, ...)` | a free-form data topic under its own structure; `kind` selects the message type (see [Data topics](03-data-topics.md)) |
 | `Event(t, name, kind, position, shape, color)` / `Segment(name, t_start, t_end)` | timeline markers; `shape`/`color` style the marker and must be consistent per kind group (`EventStyleRule`) — see [Events and segments](04-events-and-segments.md) |
-| `EphemerisPosition(...)` / `RelativePosition(...)` | the only two possible positions — absolute or relative (see [Objects](02-objects.md)). Each snapshot takes the position it has **at that time**: switching between them mid-recording (and changing a relative position's `reference_id`) is legal — at `generate()` the module splits the position into per-segment **stored** topics under `/mviz/position/<id>` and writes the link records (proposed redesign; see [Changing position kind and reference frame mid-recording](02-objects.md#changing-position-kind-and-reference-frame-mid-recording)) |
+| `EphemerisPosition(...)` / `RelativePosition(...)` | the only two possible positions — absolute or relative (see [Objects](02-objects.md)). Each snapshot takes the position it has **at that time**: switching between them mid-recording (and changing a relative position's `reference_id`) is legal — at `generate()` the module splits the position into per-segment **stored** topics under `/mviz/position/<id>` and writes the link records (see [Changing position kind and reference frame mid-recording](02-objects.md#changing-position-kind-and-reference-frame-mid-recording)) |
 | `PrimitiveGeometry(...)` / `MeshGeometry(...)` | RViz-style marker geometry: cube/sphere/cylinder/... primitives or a mesh file address |
 | `State.ACTIVE` / `State.DEACTIVATED` | object alive/dead state on a snapshot |
 
@@ -223,10 +223,13 @@ rec.add_object(payload)
    raises `RuleViolationError` with **one report listing all violations —
    nothing is written**. User errors are never corrected silently.
 2. **The translator writes the `.bag`** — the latched `/mviz/meta` catalog,
-   events, object snapshots and per-object `TopicList` connections, then the
-   data topics. The file is published **atomically** (temp file + rename), so
-   a running app never reads a half-written bag; it picks the new recording up
-   with the **⟳** button or auto-refresh.
+   events, Object messages (**only on state change**), per-object `TopicList`
+   connections, the **generated position topics** under `/mviz/position/<id>`
+   (one per position segment, declared in the catalog) with their
+   `PositionRef` link records, then the data topics. The file is published
+   **atomically** (temp file + rename), so a running app never reads a
+   half-written bag; it picks the new recording up with the **⟳** button or
+   auto-refresh.
 
 Generation is **deterministic**: unchanged inputs produce a byte-identical file.
 
@@ -249,7 +252,7 @@ rec.generate("my-launch-v2.bag")            # re-generate
   `Recording.from_bag()` builds the **model classes** through the public
   `add_*` API, ready to inspect and modify.
 - **Round-trip guarantee**: read → write reproduces the file **byte-for-byte**
-  (verified on the committed demo recording — all 489,887 messages). The same
+  (verified on the committed demo recording — all 489,911 messages). The same
   holds through the model level: `Recording.from_bag(path).generate(out)`
   reproduces `path` exactly, provided the orchestrator rules accept the
   imported recording.
@@ -272,6 +275,7 @@ What read-back normalizes (bag content is unaffected):
 | series metadata columns (`frame`, `frame_id`, ...) | a single scalar when every sample agrees, else one value per sample |
 | object order | the bag's connection-record order — the order the recording was written in |
 | object label/parent | object-level values from the first snapshot; a sample carries its own only when it differs |
+| object position | rebuilt into the canonical `position_samples` series by joining the object's `position_refs` links to the generated `/mviz/position/<id>` topics — the Python API stays snapshot-based |
 
 ### BagReader — the serving reader
 

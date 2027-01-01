@@ -13,9 +13,14 @@ Schema 3.0-bag (object-based). The recording dict shape:
                  "series": {"t": [...], ...}}],          # FLAT, free-form paths
      "objects": [{"id", "label", "parent",
                   "samples": [{"t", "state", "label"?, "parent"?,
-                               "position": {"type": "ephemeris"|"relative", ...} | None,
-                               "geometry": {...marker...} | None}],
+                               "geometry": {...marker...} | None}],   # on change, no position
+                  "position_refs": {"t": [...], "topics": [addr, ...]},  # PositionRef links
                   "connections": {"t": [...], "topics": [[path, ...], ...]}}]}
+
+Position lives in generated topics under /mviz/position/<id>[/n] (ordinary
+entries of "topics", flagged "generated": True, declared in /mviz/meta);
+objects link to them by address through position_refs (PositionRef messages
+on /mviz/objects/<id>/position).
 
 `type` is the display kind (quaternion | scalar | text | matrix | ephemeris |
 relative_state) and maps to a ROS message type via ROS_TYPE_FOR_KIND.
@@ -26,7 +31,7 @@ from pathlib import Path
 from missionviz_msgs.bagio import (ROS_TYPE_FOR_KIND, META_TOPIC, EVENTS_TOPIC,
                                    OBJECTS_TOPIC, MARKER_TYPES, STATE_ACTIVE,
                                    POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE,
-                                   connections_topic, normalize_path)
+                                   connections_topic, position_link_topic, normalize_path)
 
 from .rosbag import Rosbag
 
@@ -68,7 +73,8 @@ def _quat(v) -> dict:
 
 
 def _position_fields(pos: dict) -> tuple[int, dict, dict]:
-    """Shared position encoder for Event and Object snapshots.
+    """Position encoder for Event locations (events keep inline positions;
+    object position lives in the generated /mviz/position/<id> topics).
 
     Returns (position_kind, ephemeris_fields, relative_fields)."""
     if pos.get("type") == "ephemeris":
@@ -157,26 +163,18 @@ def object_fields(obj: dict, sample: dict) -> dict:
     """missionviz_msgs/Object `fields` dict for one snapshot of an object.
 
     Static fields (id/label/parent) default to the object-level values and can
-    be overridden per sample; `state` defaults to active; `position` and
-    `geometry` are optional per sample.
+    be overridden per sample; `state` defaults to active; `geometry` is
+    optional per sample. Position is NOT part of the message — it lives in
+    the generated /mviz/position/<id> topics linked via position_refs.
     """
     fields = {
         "id": obj["id"],
         "label": sample.get("label", obj.get("label", obj["id"])),
         "parent": sample.get("parent", obj.get("parent") or ""),
         "state": int(sample.get("state", STATE_ACTIVE)),
-        "position_kind": POSITION_NONE,
-        "ephemeris": {},
-        "relative": {},
         "has_geometry": False,
         "geometry": {},
     }
-    pos = sample.get("position")
-    if pos:
-        kind, ephemeris, relative = _position_fields(pos)
-        fields["position_kind"] = kind
-        fields["ephemeris"] = ephemeris
-        fields["relative"] = relative
     geometry = sample.get("geometry")
     if geometry:
         fields["has_geometry"] = True
@@ -201,6 +199,12 @@ def write_bag(path, rec: dict, typestore=None, compression: str = "lz4") -> Path
             for sample in obj.get("samples", []):
                 bag.append(OBJECTS_TOPIC, float(sample["t"]), msg_type="missionviz_msgs/Object",
                            fields=object_fields(obj, sample))
+            refs = obj.get("position_refs")
+            if refs:
+                for rt, addr in zip(refs["t"], refs["topics"]):
+                    bag.append(position_link_topic(obj["id"]), float(rt),
+                               msg_type="missionviz_msgs/PositionRef",
+                               fields={"topic": normalize_path(addr) if addr else ""})
             conn = obj.get("connections")
             if conn:
                 for t, paths in zip(conn["t"], conn["topics"]):

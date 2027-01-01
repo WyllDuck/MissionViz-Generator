@@ -39,7 +39,7 @@ def test_demo_bag_dict_roundtrip_byte_identical(tmp_path):
     d = read_bag(DEMO_BAG)
     assert "parse_errors" not in d
     assert d["schema_version"] == "3.0-bag"
-    assert (len(d["objects"]), len(d["topics"]), len(d["events"])) == (13, 62, 13)
+    assert (len(d["objects"]), len(d["topics"]), len(d["events"])) == (13, 73, 13)  # 62 user + 11 generated position topics
 
     out = tmp_path / "roundtrip.bag"
     write_bag(out, d)
@@ -51,19 +51,20 @@ def test_demo_bag_dict_roundtrip_byte_identical(tmp_path):
 
 def test_demo_bag_model_roundtrip_byte_identical(tmp_path):
     rec = Recording.from_bag(DEMO_BAG)
-    assert len(rec.objects) == 13 and len(rec.topics) == 62 and len(rec.events) == 13
+    assert len(rec.objects) == 13 and len(rec.topics) == 73 and len(rec.events) == 13
 
-    # model types survived the import
+    # model types survived the import (position lives in the canonical
+    # position series, joined from the generated topics via the links)
     vehicle = rec.object("vehicle")
-    assert isinstance(vehicle.snapshots[0].position, EphemerisPosition)
+    assert isinstance(vehicle.position_samples[0][1], EphemerisPosition)
     assert isinstance(vehicle.snapshots[0].geometry, PrimitiveGeometry)
     antenna = rec.object("antenna")
-    assert isinstance(antenna.snapshots[0].position, RelativePosition)
+    assert isinstance(antenna.position_samples[0][1], RelativePosition)
     # object tree (parent) and position/TF tree (reference_id) are distinct
     assert antenna.parent == "electronics_bay"
-    assert antenna.snapshots[0].position.reference_id == "vehicle"
+    assert antenna.position_samples[0][1].reference_id == "vehicle"
     telecom = rec.object("telecom_net")
-    assert all(s.position is None for s in telecom.snapshots)  # abstract object
+    assert not telecom.position_samples  # abstract object
     assert telecom.connections  # time-varying subscriptions imported
 
     # through the orchestrator (all rules must accept the imported recording)
@@ -147,9 +148,19 @@ def test_synthetic_roundtrip_all_kinds(tmp_path):
 
     d = read_bag(bag1)
     assert "parse_errors" not in d
+    # 6 user topics + 2 generated position topics (vehicle ephemeris, antenna relative)
     assert [t["type"] for t in d["topics"]] == ["scalar", "text", "quaternion",
-                                                "matrix", "ephemeris", "relative_state"]
+                                                "matrix", "ephemeris", "relative_state",
+                                                "ephemeris", "relative_state"]
+    assert [t.get("generated") for t in d["topics"]] == [None] * 6 + [True, True]
     assert [o["id"] for o in d["objects"]] == ["vehicle", "antenna", "telecom_net"]
+    # position moved out of the snapshots into generated topics + link records
+    assert all("position" not in s for o in d["objects"] for s in o["samples"])
+    assert d["objects"][0]["position_refs"] == {"t": [0.0],
+                                                "topics": ["/mviz/position/vehicle"]}
+    assert d["objects"][1]["position_refs"] == {"t": [0.0],
+                                                "topics": ["/mviz/position/antenna"]}
+    assert "position_refs" not in d["objects"][2]  # abstract: no links
 
     # semantic spot checks against the original model data
     scalar = d["topics"][0]["series"]
@@ -162,7 +173,7 @@ def test_synthetic_roundtrip_all_kinds(tmp_path):
     assert eph["frame"] == 1 and eph["center_body"] == "EARTH"  # collapsed metadata
     assert np.allclose(eph["position"][5], [2.5, 5.0, 7.5])
     vehicle = d["objects"][0]
-    assert [s["state"] for s in vehicle["samples"]] == [0, 1]
+    assert [s["state"] for s in vehicle["samples"]] == [0, 1]  # on-change: born + deactivation
     assert vehicle["connections"] == {"t": [0.0, 50.0],
                                      "topics": [["/telecom/link_quality", "/status/mode"],
                                                 ["/telecom/link_quality"]]}

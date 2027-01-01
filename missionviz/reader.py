@@ -30,7 +30,7 @@ order). The model classes represent the same information as class instances;
 The same module also provides **BagReader**, the shared LAZY serving reader:
 the instance the MissionViz backend loads the bag into and serves the
 frontend from. It reads the catalog, events, objects (with lifecycle
-derivations and virtual /mviz/objects/<id>/position topics) and connections
+derivations and generated /mviz/position/<id> position topics) and connections
 eagerly, and topic series windows (`read_window`) and raw message text
 (`read_topic_text` / `read_topic_message`) lazily on demand — the
 `rostopic list`/`info`/`echo` equivalents. Both APIs share the format
@@ -54,15 +54,17 @@ from rosbags.typesys.msg import normalize_msgtype, denormalize_msgtype
 from missionviz_msgs.bagio import (KIND_FOR_ROS_TYPE, META_TOPIC, EVENTS_TOPIC,
                                    OBJECTS_TOPIC, MARKER_TYPE_NAMES, STATE_ACTIVE,
                                    STATE_DEACTIVATED, POSITION_NONE, POSITION_EPHEMERIS,
-                                   POSITION_RELATIVE, connections_topic, position_topic,
-                                   normalize_path)
+                                   POSITION_RELATIVE, POSITION_PREFIX, connections_topic,
+                                   position_link_topic, normalize_path)
 from missionviz_msgs.matrix import MATRIX_ROS_TYPE, matrix_from_message
 from missionviz_msgs.types import get_typestore, epoch_to_ns
 
 __all__ = ["read_bag", "BagReader"]
 
 TOPIC_LIST_ROS_TYPE = "missionviz_msgs/TopicList"
+POSITION_REF_ROS_TYPE = "missionviz_msgs/PositionRef"
 _CONNECTIONS_RE = re.compile("^" + re.escape(OBJECTS_TOPIC) + r"/([^/]+)/topics$")
+_POSITION_LINK_RE = re.compile("^" + re.escape(OBJECTS_TOPIC) + r"/([^/]+)/position$")
 
 # Series columns that the writer accepts as scalar-or-per-sample metadata;
 # the reader collapses them to a scalar when every sample agrees.
@@ -90,7 +92,7 @@ def _quat_list(q) -> list[float]:
 
 
 def _position_dict(m) -> dict | None:
-    """Recording-dict position from an Object/Event message (None if none)."""
+    """Recording-dict position from an Event message (None if none)."""
     kind = int(m.position_kind)
     if kind == POSITION_EPHEMERIS:
         e = m.ephemeris
@@ -201,14 +203,9 @@ def _read_objects(reader, ts, conn, epoch_ns, errors) -> tuple[list[dict], dict]
                           f"previous state kept")
             state = obj["_last_state"]
         obj["_last_state"] = state
-        pkind = int(m.position_kind)
-        if pkind not in (POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE):
-            errors.append(f"object {oid!r} at T+{t:.3f}s: invalid position_kind {pkind} — "
-                          f"position ignored")
-            pkind = POSITION_NONE
-        sample = {"t": t, "state": state, "position": None, "geometry": None}
-        if pkind != POSITION_NONE:
-            sample["position"] = _position_dict(m)
+        # Position is not part of Object messages: it lives in the generated
+        # /mviz/position/<id> topics, joined via the PositionRef link records.
+        sample = {"t": t, "state": state, "geometry": None}
         if m.has_geometry:
             try:
                 sample["geometry"] = _geometry_dict(m)
@@ -227,6 +224,66 @@ def _read_objects(reader, ts, conn, epoch_ns, errors) -> tuple[list[dict], dict]
         obj.pop("_last_state")
         out.append(obj)
     return out, objects
+
+
+def _read_position_refs(reader, ts, connections, objects_by_id, meta, epoch_ns,
+                        errors) -> None:
+    """Parse the reserved /mviz/objects/<id>/position PositionRef link
+    records: the address of each object's active generated position topic."""
+    declared = {normalize_path(ti.topic): ti for ti in meta.topics}
+    linked: set[str] = set()
+    for topic, conn in sorted(connections.items()):
+        match = _POSITION_LINK_RE.match(topic)
+        if not match:
+            continue
+        oid = match.group(1)
+        obj = objects_by_id.get(oid)
+        if obj is None:
+            errors.append(f"{topic}: position links for unknown object {oid!r} — ignored")
+            continue
+        if denormalize_msgtype(conn.msgtype) != POSITION_REF_ROS_TYPE:
+            errors.append(f"{topic}: expected {POSITION_REF_ROS_TYPE}, got "
+                          f"{denormalize_msgtype(conn.msgtype)} — position links ignored")
+            continue
+        ts_list, addrs = [], []
+        for _, ts_ns, raw in reader.messages(connections=[conn]):
+            t = (ts_ns - epoch_ns) / 1e9
+            try:
+                m = ts.deserialize_ros1(raw, conn.msgtype)
+            except SerdeError:
+                errors.append(f"{topic} at T+{t:.3f}s: unreadable message ignored")
+                continue
+            addr = normalize_path(m.topic) if m.topic else ""
+            if addr:
+                ti = declared.get(addr)
+                if ti is None:
+                    errors.append(f"object {oid!r} @ T+{t:.3f}s: position link points at "
+                                  f"undeclared topic {addr!r} — link ignored")
+                    continue
+                kind = KIND_FOR_ROS_TYPE.get(_ros1_name(ti.ros_type))
+                if kind not in ("ephemeris", "relative_state"):
+                    errors.append(f"object {oid!r} @ T+{t:.3f}s: position link points at "
+                                  f"{addr!r} ({kind} topic) — not a position topic, link ignored")
+                    continue
+                linked.add(addr)
+            if ts_list and t < ts_list[-1]:
+                errors.append(f"object {oid!r} @ T+{t:.3f}s: position link times must be "
+                              f"non-decreasing — record ignored")
+                continue
+            if ts_list and addr == addrs[-1]:
+                errors.append(f"object {oid!r} @ T+{t:.3f}s: re-records an identical position "
+                              f"link — record ignored")
+                continue
+            ts_list.append(t)
+            addrs.append(addr)
+        if ts_list:
+            obj["position_refs"] = {"t": ts_list, "topics": addrs}
+    # generated position topics not linked by any object are reported
+    for ti in meta.topics:
+        path = normalize_path(ti.topic)
+        if path.startswith(POSITION_PREFIX + "/") and path not in linked:
+            errors.append(f"generated position topic {path!r} is not linked by any object — "
+                          f"topic ignored")
 
 
 def _read_connections(reader, ts, connections, objects_by_id, declared, epoch_ns,
@@ -383,6 +440,8 @@ def _read_topics(reader, ts, connections, meta, epoch_ns, errors) -> tuple[list[
         dark = _dark_pairs(ti)
         if dark:
             topics[-1]["dark"] = dark
+        if path.startswith(POSITION_PREFIX + "/"):
+            topics[-1]["generated"] = True
     return topics, declared
 
 
@@ -435,11 +494,18 @@ def read_bag(path, *, typestore=None) -> dict:
         objects_conn = connections.get(OBJECTS_TOPIC)
         if objects_conn is None:
             raise ValueError(f"not a MissionViz bag (no {OBJECTS_TOPIC} topic): {path}")
+        # Format guard: the Object message definition must match this schema
+        # (position moved out of snapshots into generated position topics).
+        _objdef, obj_md5 = ts.generate_msgdef(objects_conn.msgtype)
+        if getattr(objects_conn, "digest", None) not in (None, obj_md5):
+            raise ValueError(
+                f"unsupported recording format ({OBJECTS_TOPIC} definition mismatch): {path}")
         epoch_ns = epoch_to_ns(meta.epoch)
         events = _read_events(reader, ts, connections.get(EVENTS_TOPIC), errors)
         objects, objects_by_id = _read_objects(reader, ts, objects_conn, epoch_ns, errors)
         topics, declared = _read_topics(reader, ts, connections, meta, epoch_ns, errors)
         _read_connections(reader, ts, connections, objects_by_id, declared, epoch_ns, errors)
+        _read_position_refs(reader, ts, connections, objects_by_id, meta, epoch_ns, errors)
         # Object order: the bag index lists connection records in creation
         # order, which for bags written by write_bag is the recording dict's
         # object order (the snapshot stream itself is timestamp-merged on
@@ -464,37 +530,6 @@ def read_bag(path, *, typestore=None) -> dict:
     return rec
 
 
-def _position_segment_key(pkind: int, m) -> tuple:
-    """Identity of a position segment. The position kind and reference frame
-    may change mid-stream (ephemeris cruise -> relative approach -> ephemeris
-    departure, possibly several times); each contiguous run of snapshots with
-    the same identity becomes one segment with its own virtual topic.
-
-    Ephemeris samples are grouped by kind alone: the frame enum and frame_id
-    vary per sample inside a segment and are converted per sample downstream.
-    Relative samples are grouped by their TF edge identity (reference_id,
-    target_id, frame_type, frame_id) — a change of reference parent starts a
-    new segment (a new TF edge active during that segment's window)."""
-    if pkind == POSITION_RELATIVE:
-        r = m.relative
-        return (POSITION_RELATIVE, r.reference_id, r.target_id,
-                int(r.frame_type), r.header.frame_id)
-    return (POSITION_EPHEMERIS,)
-
-
-# ===========================================================================
-# BagReader — the shared LAZY serving reader: the instance the MissionViz
-# app backend loads a bag into and serves the frontend from. Same catalog
-# shape, same windowed wire columns, same raw message text, same parse-error
-# reports as the app has always served. read_bag() above remains the eager
-# import API (round-trip fidelity); BagReader is the serving API (lazy series
-# windows, catalog semantics). Both live in this module — the reader.py
-# system — and share the format guards and constants.
-# ===========================================================================
-
-# Column layout per ROS1 message type (rosbags normalizes names to pkg/msg/Type,
-# so we denormalize to the ROS1 spelling used here).  New complex types keep
-# string metadata separate from the numeric columns used by the binary codec.
 EPHEMERIS_ROS_TYPE = "missionviz_msgs/EphemerisSample"
 RELATIVE_STATE_ROS_TYPE = "missionviz_msgs/RelativeState"
 OBJECT_ROS_TYPE = "missionviz_msgs/Object"
@@ -529,8 +564,10 @@ COLUMNS = {
 # Marker types the globe renderer can draw (visualization_msgs/Marker.type)
 SUPPORTED_MARKER_TYPES = frozenset((1, 2, 3, 10))  # CUBE, SPHERE, CYLINDER, MESH_RESOURCE
 
-# Reserved namespace: data topics must not live under /mviz/ (metadata only).
+# Reserved namespace: data topics must not live under /mviz/ (metadata only),
+# except the system-generated position topics under /mviz/position/.
 RESERVED_PREFIX = "/mviz/"
+
 
 def _event_position(m) -> dict | None:
     """Catalog `position` dict for an Event message, or None when unlocated."""
@@ -580,7 +617,7 @@ class BagReader:
     """One open .bag file = one recording instance (schema 3.0-bag).
 
     The shared lazy reader: catalog, events, objects (with lifecycle
-    derivations and virtual position topics) and connections are read
+    derivations and generated position topic links) and connections are read
     eagerly; topic series windows and raw message text are read on demand.
     This is the instance the MissionViz backend serves the frontend from.
     """
@@ -613,12 +650,20 @@ class BagReader:
         if OBJECTS_TOPIC not in self.connections:
             self.close()
             raise ValueError(f"not a MissionViz bag (no {OBJECTS_TOPIC} topic): {path}")
+        # Format guard: the Object message definition must match this schema.
+        objects_conn = self.connections[OBJECTS_TOPIC]
+        _objdef, obj_md5 = self.ts.generate_msgdef(objects_conn.msgtype)
+        if getattr(objects_conn, "digest", None) not in (None, obj_md5):
+            self.close()
+            raise ValueError(
+                f"unsupported recording format ({OBJECTS_TOPIC} definition mismatch): {path}")
         self.epoch_ns = epoch_to_ns(self._meta.epoch)
         self.duration_s = float(self._meta.duration_s)
         self._bag_md5 = hashlib.md5(self.path.read_bytes()).hexdigest()
         self.events = self._read_events()
-        self.objects, self._virtual = self._read_objects()
+        self.objects = self._read_objects()
         self._read_connections()
+        self._read_position_refs()
         self._validate_parents()
         self.catalog = self._build_catalog()
 
@@ -658,23 +703,24 @@ class BagReader:
         out.sort(key=lambda e: e["t"])
         return out
 
-    def _read_objects(self) -> tuple[list[dict], dict]:
+    def _read_objects(self) -> list[dict]:
         """Parse the /mviz/objects snapshot stream into object records.
 
-        Returns (objects, virtual_topics). Each object:
-        {id, label, parent, born, died, state, abstract, position_kind,
-         geometry, samples: [{t, state, position_kind, ...}]} and the virtual
-        position topic columns keyed by /mviz/objects/<id>/position.
+        Position is NOT read from the snapshots (Object messages carry no
+        position): it lives in the generated /mviz/position/<id> topics,
+        joined via the PositionRef link records read in _read_position_refs.
+        Each object record:
+        {id, label, parent, born, died, state, geometry, position_refs}.
         """
         conn = self.connections.get(OBJECTS_TOPIC)
         objects: dict[str, dict] = {}
         order: list[str] = []
         if conn is None:
-            return [], {}
+            return []
         if denormalize_msgtype(conn.msgtype) != OBJECT_ROS_TYPE:
             self._error(f"{OBJECTS_TOPIC}: expected {OBJECT_ROS_TYPE}, got "
                         f"{denormalize_msgtype(conn.msgtype)} — object stream ignored")
-            return [], {}
+            return []
         with self.lock:
             msgs = list(self.reader.messages(connections=[conn]))
         for _, ts_ns, raw in msgs:
@@ -692,17 +738,12 @@ class BagReader:
             if state not in (0, STATE_DEACTIVATED):
                 self._error(f"object '{oid}' at T+{t:.3f}s: invalid state {state} — state ignored")
                 state = None  # keep previous state
-            pkind = int(m.position_kind)
-            if pkind not in (POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE):
-                self._error(f"object '{oid}' at T+{t:.3f}s: invalid position_kind {pkind} — "
-                            f"position ignored")
-                pkind = POSITION_NONE
             obj = objects.get(oid)
             if obj is None:
                 obj = objects[oid] = {
                     "id": oid, "label": "", "parent": "", "born": t, "died": None,
-                    "state": 0, "position_kind": POSITION_NONE, "geometry": None,
-                    "_position_samples": [], "_last_state": 0,
+                    "state": 0, "geometry": None, "_last_state": 0,
+                    "position_refs": {"t": [], "topics": []},
                 }
                 order.append(oid)
             if m.label:
@@ -716,9 +757,6 @@ class BagReader:
                     obj["died"] = None  # reactivated
                 obj["_last_state"] = state
                 obj["state"] = state
-            if pkind in (POSITION_EPHEMERIS, POSITION_RELATIVE):
-                obj["position_kind"] = pkind
-                obj["_position_samples"].append((t, pkind, m))
             if m.has_geometry:
                 g = _marker_dict(m.geometry)
                 if g["type"] not in SUPPORTED_MARKER_TYPES:
@@ -728,119 +766,148 @@ class BagReader:
                 else:
                     obj["geometry"] = g
         out = []
-        virtual = {}
         for oid in order:
             obj = objects[oid]
-            samples = obj.pop("_position_samples")
             obj.pop("_last_state")
             if obj["state"] != STATE_DEACTIVATED:
                 obj["died"] = None
-            obj["abstract"] = not samples
-            if obj["geometry"] is not None and obj["abstract"]:
-                self._error(f"object '{oid}': has geometry but no position (abstract objects "
-                            f"are not drawn on the map)")
-            if samples:
-                # The position kind and reference frame may change mid-stream
-                # (ephemeris cruise -> relative approach -> ephemeris departure,
-                # possibly several times). Each contiguous run of snapshots with
-                # the same position identity becomes one SEGMENT with its own
-                # virtual topic; the catalog exposes the segment time series and
-                # the frontend follows the segment active at the playhead.
-                runs: list[dict] = []
-                for t, pkind, m in samples:
-                    key = _position_segment_key(pkind, m)
-                    if not runs or runs[-1]["key"] != key:
-                        runs.append({"key": key, "samples": []})
-                    runs[-1]["samples"].append((t, pkind, m))
-                obj["position_segments"] = []
-                for i, run in enumerate(runs):
-                    kind = run["samples"][0][1]
-                    ros_type = (EPHEMERIS_ROS_TYPE if kind == POSITION_EPHEMERIS
-                                else RELATIVE_STATE_ROS_TYPE)
-                    cols = {n: [] for n in COLUMNS[ros_type]}
-                    for t, pkind, m in run["samples"]:
-                        self._pack_position_sample(cols, ros_type, t, m)
-                    path = (position_topic(oid) if i == 0
-                            else f"{position_topic(oid)}/{i + 1}")
-                    virtual[path] = {"ros_type": ros_type, "columns": cols,
-                                     "object_id": oid}
-                    first = run["samples"][0][2]
-                    if kind == POSITION_RELATIVE:
-                        label = ("position" if i == 0 else
-                                 f"position · relative to {first.relative.reference_id}")
-                        seg = {"t0": float(cols["t"][0]), "t1": float(cols["t"][-1]),
-                               "kind": "relative_state", "topic": path, "label": label,
-                               "reference_id": first.relative.reference_id,
-                               "target_id": first.relative.target_id,
-                               "frame_id": first.relative.header.frame_id,
-                               "frame_type": int(first.relative.frame_type)}
-                    else:
-                        label = "position" if i == 0 else f"position #{i + 1}"
-                        seg = {"t0": float(cols["t"][0]), "t1": float(cols["t"][-1]),
-                               "kind": "ephemeris", "topic": path, "label": label,
-                               "frame": int(first.ephemeris.frame),
-                               "frame_id": first.ephemeris.header.frame_id}
-                    obj["position_segments"].append(seg)
-                # The single-value fields describe the FIRST segment (for a
-                # single-segment object this is exactly the previous behavior).
-                first_seg = obj["position_segments"][0]
-                obj["position_topic"] = first_seg["topic"]
-                obj["position_type"] = first_seg["kind"]
-                obj["position_t_start"] = first_seg["t0"]
-                obj["position_t_end"] = first_seg["t1"]
-            else:
-                obj["position_segments"] = []
-                obj["position_topic"] = None
-                obj["position_type"] = None
-                obj["position_t_start"] = None
-                obj["position_t_end"] = None
             obj["topics"] = []  # filled by _read_connections
             obj["connections"] = {"t": [], "topics": []}
             out.append(obj)
-        return out, virtual
+        return out
 
-    @staticmethod
-    def _pack_position_sample(cols: dict, ros_type: str, t: float, m) -> None:
-        """Append one Object snapshot's embedded position to virtual columns."""
-        cols["t"].append(t)
-        if ros_type == EPHEMERIS_ROS_TYPE:
-            e = m.ephemeris
-            for name, value in zip(("x", "y", "z"), (e.position.x, e.position.y, e.position.z)):
-                cols[name].append(float(value))
-            for name, value in zip(("vx", "vy", "vz"), (e.velocity.x, e.velocity.y, e.velocity.z)):
-                cols[name].append(float(value))
-            for name, value in zip(("ax", "ay", "az"), (e.acceleration.x, e.acceleration.y, e.acceleration.z)):
-                cols[name].append(float(value))
-            q = e.orientation  # ROS order (x,y,z,w) -> wire order (w,x,y,z)
-            for name, value in zip(("qw", "qx", "qy", "qz"), (q.w, q.x, q.y, q.z)):
-                cols[name].append(float(value))
-            for name, value in zip(("wx", "wy", "wz"), e.angular_velocity):
-                cols[name].append(float(value))
-            for i, value in enumerate(e.covariance):
-                cols[f"cov{i}"].append(float(value))
-            cols["frame"].append(int(e.frame))
-            cols["time_system"].append(int(e.time_system))
-            cols["frame_id"].append(e.header.frame_id)
-            cols["center_body"].append(e.center_body)
-            cols["propagator"].append(e.propagator)
-            cols["object_id"].append(e.object_id)
-        else:
-            r = m.relative
-            for name, value in zip(("px", "py", "pz"), r.position):
-                cols[name].append(float(value))
-            for name, value in zip(("vx", "vy", "vz"), r.velocity):
-                cols[name].append(float(value))
-            q = r.orientation  # ROS order (x,y,z,w) -> wire order (w,x,y,z)
-            for name, value in zip(("qw", "qx", "qy", "qz"), (q.w, q.x, q.y, q.z)):
-                cols[name].append(float(value))
-            for name, value in zip(("wx", "wy", "wz"), r.angular_velocity):
-                cols[name].append(float(value))
-            for i, value in enumerate(r.covariance):
-                cols[f"cov{i}"].append(float(value))
-            cols["frame_type"].append(int(r.frame_type))
-            cols["frame_id"].append(r.header.frame_id)
-            cols["reference_id"].append(r.reference_id)
-            cols["target_id"].append(r.target_id)
+    def _read_position_refs(self) -> None:
+        """Parse the reserved /mviz/objects/<id>/position PositionRef link
+        records and derive each object's abstract flag + position segments."""
+        declared = {normalize_path(ti.topic): ti for ti in self._meta.topics}
+        by_id = {o["id"]: o for o in self.objects}
+        linked: set[str] = set()
+        for topic, conn in sorted(self.connections.items()):
+            match = _POSITION_LINK_RE.match(topic)
+            if not match:
+                continue
+            oid = match.group(1)
+            obj = by_id.get(oid)
+            if obj is None:
+                self._error(f"{topic}: position links for unknown object '{oid}' — ignored")
+                continue
+            if denormalize_msgtype(conn.msgtype) != POSITION_REF_ROS_TYPE:
+                self._error(f"{topic}: expected {POSITION_REF_ROS_TYPE}, got "
+                            f"{denormalize_msgtype(conn.msgtype)} — position links ignored")
+                continue
+            with self.lock:
+                msgs = list(self.reader.messages(connections=[conn]))
+            ts_list, addrs = [], []
+            for _, ts_ns, raw in msgs:
+                t = (ts_ns - self.epoch_ns) / 1e9
+                try:
+                    m = self.ts.deserialize_ros1(raw, conn.msgtype)
+                except SerdeError:
+                    self._error(f"{topic} at T+{t:.3f}s: unreadable message ignored")
+                    continue
+                addr = normalize_path(m.topic) if m.topic else ""
+                if addr:
+                    ti = declared.get(addr)
+                    if ti is None:
+                        self._error(f"object '{oid}' at T+{t:.3f}s: position link points at "
+                                    f"undeclared topic '{addr}' — link ignored")
+                        continue
+                    kind = KIND_FOR_ROS_TYPE.get(_ros1_name(ti.ros_type))
+                    if kind not in ("ephemeris", "relative_state"):
+                        self._error(f"object '{oid}' at T+{t:.3f}s: position link points at "
+                                    f"'{addr}' ({kind} topic) — not a position topic, link ignored")
+                        continue
+                    linked.add(addr)
+                if ts_list and t < ts_list[-1]:
+                    self._error(f"object '{oid}' at T+{t:.3f}s: position link times must be "
+                                f"non-decreasing — record ignored")
+                    continue
+                if ts_list and addr == addrs[-1]:
+                    self._error(f"object '{oid}' at T+{t:.3f}s: re-records an identical position "
+                                f"link — record ignored")
+                    continue
+                ts_list.append(t)
+                addrs.append(addr)
+            if ts_list:
+                obj["position_refs"] = {"t": ts_list, "topics": addrs}
+        for obj in self.objects:
+            refs = obj["position_refs"]
+            obj["abstract"] = not any(addr for addr in refs["topics"])
+            if obj["geometry"] is not None and obj["abstract"]:
+                self._error(f"object '{obj['id']}': has geometry but no position (abstract objects "
+                            f"are not drawn on the map)")
+            obj["position_segments"] = self._derive_position_segments(obj)
+            first = obj["position_segments"][0] if obj["position_segments"] else None
+            obj["position_topic"] = first["topic"] if first else None
+            obj["position_type"] = first["kind"] if first else None
+            obj["position_t_start"] = first["t0"] if first else None
+            obj["position_t_end"] = first["t1"] if first else None
+        # generated position topics not linked by any object are reported
+        for ti in self._meta.topics:
+            path = normalize_path(ti.topic)
+            if path.startswith(POSITION_PREFIX + "/") and path not in linked:
+                self._error(f"generated position topic '{path}' is not linked by any object — "
+                            f"topic ignored")
+
+    def _first_message_metadata(self, path: str) -> dict:
+        """Kind-specific metadata from the FIRST message of a generated
+        position topic (frame / reference identity for the catalog)."""
+        if not hasattr(self, "_first_msg_meta"):
+            self._first_msg_meta = {}
+        if path in self._first_msg_meta:
+            return self._first_msg_meta[path]
+        out = {}
+        conn = self.connections.get(path)
+        if conn is not None:
+            with self.lock:
+                raw = next(iter(self.reader.messages(connections=[conn])), None)
+            if raw is not None:
+                _c, _ts_ns, data = raw
+                try:
+                    m = self.ts.deserialize_ros1(data, conn.msgtype)
+                    ros_type = denormalize_msgtype(conn.msgtype)
+                    if ros_type == EPHEMERIS_ROS_TYPE:
+                        out = {"frame": int(m.frame), "frame_id": m.header.frame_id}
+                    elif ros_type == RELATIVE_STATE_ROS_TYPE:
+                        out = {"reference_id": m.reference_id, "target_id": m.target_id,
+                               "frame_id": m.header.frame_id, "frame_type": int(m.frame_type)}
+                except SerdeError:
+                    pass
+        self._first_msg_meta[path] = out
+        return out
+
+    def _derive_position_segments(self, obj: dict) -> list[dict]:
+        """Catalog position_segments[] for an object, derived from its link
+        records + the linked generated topics' TopicInfo (windows) and first
+        messages (frame / reference identity)."""
+        meta_by_path = {normalize_path(ti.topic): ti for ti in self._meta.topics}
+        segs = []
+        refs = obj["position_refs"]
+        for i, addr in enumerate(refs["topics"]):
+            if not addr:
+                continue
+            ti = meta_by_path.get(addr)
+            if ti is None:
+                continue  # already reported in _read_position_refs
+            kind = KIND_FOR_ROS_TYPE.get(_ros1_name(ti.ros_type), "scalar")
+            extra = self._first_message_metadata(addr)
+            if kind == "relative_state":
+                label = ("position" if not segs else
+                         f"position · relative to {extra.get('reference_id', '')}")
+                seg = {"t0": float(ti.t_start), "t1": float(ti.t_end),
+                       "kind": "relative_state", "topic": addr, "label": label,
+                       "reference_id": extra.get("reference_id", ""),
+                       "target_id": extra.get("target_id", ""),
+                       "frame_id": extra.get("frame_id", ""),
+                       "frame_type": extra.get("frame_type", 1)}
+            else:
+                label = "position" if not segs else f"position #{len(segs) + 1}"
+                seg = {"t0": float(ti.t_start), "t1": float(ti.t_end),
+                       "kind": "ephemeris", "topic": addr, "label": label,
+                       "frame": extra.get("frame", 1),
+                       "frame_id": extra.get("frame_id", "")}
+            segs.append(seg)
+        return segs
 
     def _read_connections(self) -> None:
         """Parse the reserved /mviz/objects/<id>/topics TopicList subtopics."""
@@ -919,7 +986,7 @@ class BagReader:
         topics = []
         for ti in meta.topics:
             path = ti.topic
-            if path.startswith(RESERVED_PREFIX):
+            if path.startswith(RESERVED_PREFIX) and not path.startswith(POSITION_PREFIX + "/"):
                 self._error(f"topic '{path}': data topics must not live under the reserved "
                             f"{RESERVED_PREFIX}* namespace — topic ignored")
                 continue
@@ -939,9 +1006,12 @@ class BagReader:
             dark = _dark_pairs(ti)
             if dark:
                 topics[-1]["dark"] = dark
+            if path.startswith(POSITION_PREFIX + "/"):
+                topics[-1]["generated"] = True
         declared = {t["path"] for t in topics}
         for path, conn in sorted(self.connections.items()):
-            if path in (META_TOPIC, EVENTS_TOPIC, OBJECTS_TOPIC) or _CONNECTIONS_RE.match(path):
+            if (path in (META_TOPIC, EVENTS_TOPIC, OBJECTS_TOPIC)
+                    or _CONNECTIONS_RE.match(path) or _POSITION_LINK_RE.match(path)):
                 continue  # reserved metadata streams, not data topics
             if path not in declared and not path.startswith(RESERVED_PREFIX):
                 self._error(f"topic '{path}': present in the bag but not declared in "
@@ -960,6 +1030,7 @@ class BagReader:
                 "position_t_start": obj["position_t_start"],
                 "position_t_end": obj["position_t_end"],
                 "position_segments": obj.get("position_segments", []),
+                "position_refs": obj.get("position_refs", {"t": [], "topics": []}),
                 "geometry": obj["geometry"],
                 "topics": obj["topics"],
                 "connections": obj["connections"],
@@ -1046,36 +1117,15 @@ class BagReader:
 
     # ---------------- windowed series (rostopic echo) ----------------
 
-    def _read_virtual_window(self, topic: str, t0: float, t1: float, max_points: int) -> dict:
-        """Windowed read of an object's virtual position topic."""
-        spec = self._virtual[topic]
-        ros_type = spec["ros_type"]
-        cols = spec["columns"]
-        n = len(cols["t"])
-        idx = [i for i in range(n) if t0 <= cols["t"][i] <= t1]
-        if max_points and len(idx) > max_points:
-            sel = np.linspace(0, len(idx) - 1, max_points).astype(int)
-            idx = [idx[i] for i in sel]
-        out = {}
-        string_names = STRING_COLUMNS.get(ros_type, ())
-        for k, v in cols.items():
-            if k in string_names:
-                out[k] = [v[i] for i in idx]
-            else:
-                out[k] = np.asarray([v[i] for i in idx], dtype=float)
-        return {"ros_type": ros_type, "count": len(idx), "columns": out}
-
     def read_window(self, topic: str, t0: float, t1: float, max_points: int) -> dict:
         """Read one topic in [t0, t1] (s since epoch), decimated to max_points.
 
         Returns {"ros_type", "count", "columns": {name: np.ndarray | list}}.
         Numeric columns are ndarrays; new-type string columns are lists.  The
         same stride indices are applied to both. Raises KeyError for unknown
-        topics. Virtual object position topics (/mviz/objects/<id>/position)
-        are served from the parsed Object snapshots.
+        topics. Generated position topics (/mviz/position/<id>[/n]) are
+        ordinary stored topics and are served like any other.
         """
-        if topic in self._virtual:
-            return self._read_virtual_window(topic, t0, t1, max_points)
         with self.lock:
             conn = self.connections.get(topic)
             if conn is None:

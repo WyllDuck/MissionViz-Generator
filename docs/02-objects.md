@@ -2,20 +2,18 @@
 
 Objects are the actors of a recording: vehicles, boats, subsystems — and
 abstract concepts like a telecom network. They are **not** declared in the
-catalog; they are defined by a **time series of full snapshots** on the
+catalog; they are defined by a **time series of snapshots** on the
 reserved topic `/mviz/objects` (one `missionviz_msgs/Object` message per
-object per update).
+object **state change**).
 
-> **Position storage redesign — PROPOSED, not yet implemented.** Position
-> moves **out of the Object snapshots** into module-generated, **stored**
-> topics under `/mviz/position/<id>` (deterministic ids), declared in
-> `/mviz/meta` with a full `TopicInfo`, and linked to the object by a
-> **time-varying address reference** on `/mviz/objects/<id>/position`.
-> Object messages are written **only on change** (born, label, parent,
-> state, geometry) — every position sample lives in the stored topic
-> instead, which shrinks the bag. The Python API is unchanged. Current
-> code still stores position inline in snapshots and derives virtual
-> topics on read; the sections below describe the proposed design.
+Position lives **outside** the Object messages: the module stores it as
+**generated topics** under `/mviz/position/<id>` (declared in `/mviz/meta`
+with a full `TopicInfo`) and links the object to them by a **time-varying
+address reference** on `/mviz/objects/<id>/position`. Object messages are
+written **only on change** (born, label, parent, state, geometry) — every
+position sample lives in the stored topic instead, which keeps the bag
+small. The Python API is unchanged: you still give each snapshot the
+position it has at that time, at any rate.
 
 ## Two different trees — the key concept
 
@@ -63,9 +61,9 @@ previous state of the same object id (field-by-field behavior below):
 | `id` | unique object id (used in reserved topic paths) |
 | `label` | display name |
 | `parent` | object-tree parent id, `""` = root — **not** the TF tree |
-| `state` | `STATE_ACTIVE = 0` · `STATE_IDLE = 2` (proposed, see [Idle](#idle--alive-but-not-drawn)) · `STATE_DEACTIVATED = 1` |
+| `state` | `STATE_ACTIVE = 0` · `STATE_DEACTIVATED = 1` · `STATE_IDLE = 2` (specified, see [Idle](#idle--alive-but-not-drawn) — app handling pending) |
 | `has_geometry` + `geometry` | RViz-style `visualization_msgs/Marker` 3D representation |
-| position | **not in the snapshot** (proposed redesign) — stored as generated topics under `/mviz/position/<id>`, linked by address (see [Generated position topics](#generated-position-topics-stored-declared-linked-by-address)) |
+| position | **not in the message** — stored as generated topics under `/mviz/position/<id>`, linked by address (see [Generated position topics](#generated-position-topics-stored-declared-linked-by-address)) |
 
 ### Snapshot vs a data-topic message
 
@@ -101,7 +99,7 @@ updates it.
 | `state` | **per snapshot** — applies from this snapshot until the next; `DEACTIVATED` kills the object (`died`), a later `ACTIVE` revives it (reactivation clears `died`); an invalid value is a parse error and the previous state is kept |
 | `label`, `parent` | **sticky** — updated only when the snapshot carries a non-empty value; an empty field means "unchanged" |
 | `has_geometry` + `geometry` | **sticky** — updated only when `has_geometry = true`, persists otherwise; an unsupported marker type is a parse error and the geometry is ignored |
-| write frequency | **on change only** (proposed redesign) — an Object message is written when a non-position field changes (born, label, parent, state, geometry); position-only updates produce no Object message — their samples go to the stored position topic |
+| write frequency | **on change only** — an Object message is written when a non-position field changes (born, label, parent, state, geometry); position-only updates produce no Object message — their samples go to the stored position topic |
 
 ### Example: the life of one object
 
@@ -209,7 +207,7 @@ regardless of what its topics do.
 
 | | Abstract object | Real object |
 |---|---|---|
-| Position link | none | **required** — a time-varying address reference to generated topic(s) under `/mviz/position/<id>` (proposed redesign) |
+| Position link | none | **required** — a time-varying address reference to generated topic(s) under `/mviz/position/<id>` |
 | Position messages | — | only the two missionviz position messages (`EphemerisSample` / `RelativeState`) |
 | On the map | never drawn | drawn while ACTIVE (track, marker, model, label); idle real objects are not drawn (see [Idle](#idle--alive-but-not-drawn)) |
 | Geometry | none | optional marker |
@@ -309,11 +307,7 @@ the generator's responsibility.
 
 ## Generated position topics: stored, declared, linked by address
 
-> **Proposed redesign — not yet implemented.** Today position lives inline
-> in snapshots and the reader derives virtual topics on read; the design
-> below stores position as real topics instead.
-
-An object's position **no longer lives inside its snapshots**. You still
+An object's position **does not live inside its snapshots**. You still
 give each snapshot the position it has at that time (Python API unchanged),
 but at `generate()` time the module **extracts** the position series and
 **stores it as real topics** in the bag:

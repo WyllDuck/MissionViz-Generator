@@ -19,10 +19,10 @@ its series columns:
 | `relative_state` | `missionviz_msgs/RelativeState` | `t`, `position`, `velocity` (N×3), `orientation` (N×4) + string columns `reference_id`, `target_id`, `frame_id` | relative/TF state series — these edges build the position tree |
 | `matrix` | `std_msgs/Float64MultiArray` | `t`, `v` (N×R×C) + row/column labels | labeled matrices, e.g. aerodynamic coefficients |
 
-> **Note (proposed redesign):** the `ephemeris` / `relative_state` kinds also
-> cover the **system-generated position topics** under `/mviz/position/<id>`
-> — the one exception to "data topics live under their own structure" (see
-> [Objects](02-objects.md#generated-position-topics-stored-declared-linked-by-address)).
+> **Note:** the `ephemeris` / `relative_state` kinds also cover the
+> **module-generated position topics** under `/mviz/position/<id>` — the one
+> system-owned exception to "data topics live under their own structure"
+> (see [Objects](02-objects.md#generated-position-topics-stored-declared-linked-by-address)).
 
 String metadata columns (`frame_id`, `reference_id`, ...) ride along as
 per-sample string columns in the wire encoding (see

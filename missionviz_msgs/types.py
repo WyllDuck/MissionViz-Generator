@@ -20,10 +20,10 @@ from rosbags.typesys.msg import normalize_msgtype
 
 MSG_DIR = Path(__file__).resolve().parent / "msg"
 
-# registration order: dependencies first (Object references EphemerisSample /
-# RelativeState / visualization_msgs.Marker; RecordingMeta references the rest)
+# registration order: dependencies first (Object references
+# visualization_msgs.Marker; RecordingMeta references the rest)
 MSG_NAMES = ("Segment", "TopicInfo", "EphemerisSample", "RelativeState",
-             "Event", "Object", "TopicList", "RecordingMeta")
+             "Event", "Object", "TopicList", "PositionRef", "RecordingMeta")
 
 
 def register_msgs(typestore) -> None:

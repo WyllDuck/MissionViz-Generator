@@ -7,10 +7,12 @@ and nothing is written when a rule fails.
 
 The rules encode the recording format agreed for schema 3.0-bag:
 - data topics live under their OWN structure, never under the reserved /mviz/
-  namespace (ReservedNamespaceRule)
+  namespace — except the system-generated position topics under
+  /mviz/position/<id> (ReservedNamespaceRule)
 - object positions are only the two missionviz messages (EphemerisSample /
-  RelativeState); abstract objects have no position and no
-  geometry, real objects need one (PositionRule, GeometryRule)
+  RelativeState), stored in generated /mviz/position/<id> topics linked by
+  address; abstract objects have no position and no geometry, real objects
+  need one (PositionRule, GeometryRule)
 - the object tree (MissionObject.parent) is distinct from the position/TF
   tree (RelativePosition reference_id/target_id); parents must exist and be
   acyclic (ObjectTreeRule, PositionRule)
@@ -32,7 +34,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from missionviz_msgs.bagio import MARKER_TYPES, normalize_path
+from missionviz_msgs.bagio import MARKER_TYPES, POSITION_PREFIX, normalize_path
 from missionviz_msgs.types import epoch_to_ns
 
 from .model import (Recording, Position, EphemerisPosition, RelativePosition,
@@ -75,6 +77,8 @@ class ReservedNamespaceRule(Rule):
         out = []
         for t in rec.topics:
             p = normalize_path(t.path)
+            if getattr(t, "generated", False):
+                continue  # system-generated position topic (/mviz/position/<id>)
             if p == self.RESERVED or p.startswith(self.RESERVED + "/"):
                 out.append(_violation(self, f"data topic {p!r} uses the reserved /mviz/ "
                                             f"namespace — data topics must live under their own structure"))
@@ -86,8 +90,9 @@ class ReservedNamespaceRule(Rule):
 
 
 class PositionRule(Rule):
-    """Positions are only the two missionviz messages; abstract objects have
-    none; relative edges reference existing objects (the TF tree)."""
+    """Positions are only the two missionviz messages (stored in the generated
+    /mviz/position/<id> topics); abstract objects have none; relative edges
+    reference existing objects (the TF tree)."""
 
     name = "position"
 
@@ -98,25 +103,22 @@ class PositionRule(Rule):
             if not o.snapshots:
                 out.append(_violation(self, f"object {o.id!r} has no snapshots — objects are a "
                                              f"time series on /mviz/objects"))
-            for s in o.snapshots:
-                pos = s.position
-                if pos is None:
-                    continue  # abstract snapshot — allowed
+            for t, pos in o.position_samples:
                 if not isinstance(pos, Position):
-                    out.append(_violation(self, f"object {o.id!r} @ t={s.t}: position must be a "
+                    out.append(_violation(self, f"object {o.id!r} @ t={t}: position must be a "
                                                 f"Position (EphemerisPosition/RelativePosition)"))
                     continue
                 if isinstance(pos, RelativePosition):
                     if not pos.reference_id or not pos.target_id:
-                        out.append(_violation(self, f"object {o.id!r} @ t={s.t}: relative position "
+                        out.append(_violation(self, f"object {o.id!r} @ t={t}: relative position "
                                                     f"needs reference_id and target_id"))
                     else:
                         if pos.reference_id not in ids:
-                            out.append(_violation(self, f"object {o.id!r} @ t={s.t}: reference_id "
+                            out.append(_violation(self, f"object {o.id!r} @ t={t}: reference_id "
                                                         f"{pos.reference_id!r} is not an object in this "
                                                         f"recording (unknown TF parent)"))
                         if pos.target_id != o.id:
-                            out.append(_violation(self, f"object {o.id!r} @ t={s.t}: target_id "
+                            out.append(_violation(self, f"object {o.id!r} @ t={t}: target_id "
                                                         f"{pos.target_id!r} must be the object itself"))
         for ev in rec.events:
             if ev.position is not None and not isinstance(ev.position, Position):
@@ -186,7 +188,7 @@ class GeometryRule(Rule):
     def check(self, rec: Recording) -> list[Violation]:
         out = []
         for o in rec.objects:
-            abstract = all(s.position is None for s in o.snapshots)
+            abstract = not o.position_samples
             for s in o.snapshots:
                 g = s.geometry
                 if g is None:
@@ -271,6 +273,12 @@ class LifecycleRule(Rule):
         for o in rec.objects:
             for s in o.snapshots:
                 in_bounds(s.t, f"object {o.id!r} snapshot")
+            pts = [t for t, _ in o.position_samples]
+            for t in pts:
+                in_bounds(t, f"object {o.id!r} position sample")
+            if any(b < a for a, b in zip(pts, pts[1:])):
+                out.append(_violation(self, f"object {o.id!r} position sample times must be "
+                                            f"non-decreasing"))
             for t, _ in o.connections:
                 in_bounds(t, f"object {o.id!r} connection")
             cts = [t for t, _ in o.connections]
