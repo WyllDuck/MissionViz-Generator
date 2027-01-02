@@ -1,9 +1,9 @@
-"""Tests for the generated position topics + PositionRef links (schema 3.0-bag).
+"""Tests for the generated position topics + TFRef links (schema 3.0-bag).
 
 Position lives OUT of the Object snapshots: the model derives stored topics
-under /mviz/position/<id>[/n] (declared in /mviz/meta with full TopicInfo,
+under /mviz/tf/<id>[/n] (declared in /mviz/meta with full TopicInfo,
 flagged "generated") and the object links to them by address through
-PositionRef records on /mviz/objects/<id>/position. Object messages are
+TFRef records on /mviz/objects/<id>/tf. Object messages are
 written only on change (born/label/parent/state/geometry), so high-rate
 position updates do not inflate the /mviz/objects stream.
 """
@@ -48,9 +48,9 @@ def test_position_only_updates_emit_no_object_message(tmp_path):
     # produced NO Object message (on-change writing).
     assert counts["/mviz/objects"] == 2
     # every position sample is stored in the generated topic
-    assert counts["/mviz/position/vehicle"] == 10
-    # one PositionRef link record at the segment start time
-    assert counts["/mviz/objects/vehicle/position"] == 1
+    assert counts["/mviz/tf/vehicle"] == 10
+    # one TFRef link record at the segment start time
+    assert counts["/mviz/objects/vehicle/tf"] == 1
 
 
 def test_generated_topic_declared_with_topic_info(tmp_path):
@@ -58,11 +58,11 @@ def test_generated_topic_declared_with_topic_info(tmp_path):
     write_bag(path, _rec_with_position_updates().to_dict())
     d = read_bag(path)
     gen = [t for t in d["topics"] if t.get("generated")]
-    assert [t["path"] for t in gen] == ["/mviz/position/vehicle"]
+    assert [t["path"] for t in gen] == ["/mviz/tf/vehicle"]
     assert gen[0]["type"] == "ephemeris"
     assert (gen[0]["t_start"], gen[0]["t_end"]) == (0.0, 9.0)  # real TopicInfo window
     veh = next(o for o in d["objects"] if o["id"] == "vehicle")
-    assert veh["position_refs"] == {"t": [0.0], "topics": ["/mviz/position/vehicle"]}
+    assert veh["tf_refs"] == {"t": [0.0], "topics": ["/mviz/tf/vehicle"]}
     assert all("position" not in s for s in veh["samples"])
 
 
@@ -95,23 +95,23 @@ def test_kind_switch_derives_one_topic_per_segment(tmp_path):
     write_bag(path, rec.to_dict())
     d = read_bag(path)
     gen = [t["path"] for t in d["topics"] if t.get("generated")]
-    assert gen == ["/mviz/position/vehicle", "/mviz/position/vehicle/2",
-                   "/mviz/position/vehicle/3", "/mviz/position/station"]
+    assert gen == ["/mviz/tf/vehicle", "/mviz/tf/vehicle/2",
+                   "/mviz/tf/vehicle/3", "/mviz/tf/station"]
     veh_d = next(o for o in d["objects"] if o["id"] == "vehicle")
-    assert veh_d["position_refs"] == {
+    assert veh_d["tf_refs"] == {
         "t": [0.0, 10.0, 20.0],
-        "topics": ["/mviz/position/vehicle", "/mviz/position/vehicle/2",
-                   "/mviz/position/vehicle/3"],
+        "topics": ["/mviz/tf/vehicle", "/mviz/tf/vehicle/2",
+                   "/mviz/tf/vehicle/3"],
     }
     bag = BagReader(path)
     assert bag.catalog["parse_errors"] == []
     vv = next(o for o in bag.catalog["objects"] if o["id"] == "vehicle")
-    assert [s["kind"] for s in vv["position_segments"]] == ["ephemeris", "relative_state",
+    assert [s["kind"] for s in vv["tf_segments"]] == ["ephemeris", "relative_state",
                                                             "ephemeris"]
     bag.close()
 
 
-def test_abstract_object_has_no_position_topic(tmp_path):
+def test_abstract_object_has_no_tf_topic(tmp_path):
     rec = Recording("t", EPOCH, 100.0)
     net = MissionObject("net", "Network")
     net.add_snapshot(0.0)                      # abstract: no position ever
@@ -120,20 +120,22 @@ def test_abstract_object_has_no_position_topic(tmp_path):
     write_bag(path, rec.to_dict())
     d = read_bag(path)
     assert not [t for t in d["topics"] if t.get("generated")]
-    assert "position_refs" not in d["objects"][0]
+    # abstract objects carry one empty-address TFRef record at born (marks
+    # "no main TF" and anchors the object order) — but no generated topic
+    assert d["objects"][0]["tf_refs"] == {"t": [0.0], "topics": [""]}
     bag = BagReader(path)
     net_c = next(o for o in bag.catalog["objects"] if o["id"] == "net")
-    assert net_c["abstract"] is True and net_c["position_topic"] is None
+    assert net_c["abstract"] is True and net_c["tf_topic"] is None
     assert bag.catalog["parse_errors"] == []
     bag.close()
 
 
 def test_unlinked_generated_topic_is_reported(tmp_path):
-    """A generated position topic no object links to is a user error:
-    reported in plain text, information ignored."""
+    """A generated TF topic no object main-links or connects as a sub-TF is a
+    user error: reported in plain text, information ignored."""
     rec = _rec_with_position_updates().to_dict()
     rec["topics"].append({
-        "path": "/mviz/position/ghost", "name": "position", "type": "ephemeris",
+        "path": "/mviz/tf/ghost", "name": "position", "type": "ephemeris",
         "units": "m,m/s,m/s^2", "frame": "ECEF", "t_start": 0.0, "t_end": 1.0,
         "const": False, "interp": "", "max_points": 0, "generated": True,
         "series": {"t": [0.0], "x": [1.0], "y": [0.0], "z": [0.0],
@@ -146,12 +148,12 @@ def test_unlinked_generated_topic_is_reported(tmp_path):
     write_bag(path, rec)
     bag = BagReader(path)
     errs = bag.catalog["parse_errors"]
-    assert any("generated position topic '/mviz/position/ghost' is not linked by any object"
-               in e for e in errs)
+    assert any("generated TF topic '/mviz/tf/ghost' is neither main-linked nor "
+               "connected as a sub-TF" in e for e in errs)
     bag.close()
 
 
-def test_roundtrip_byte_identical_with_position_topics(tmp_path):
+def test_roundtrip_byte_identical_with_tf_topics(tmp_path):
     path = tmp_path / "t.bag"
     write_bag(path, _rec_with_position_updates().to_dict())
     d = read_bag(path)

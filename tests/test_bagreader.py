@@ -7,8 +7,8 @@ synthetic bags; the MissionViz app repo's suite pins the full endpoint
 behavior on top of it.
 
 Fixtures are built through the model API (Recording/MissionObject/...): the
-model derives the stored generated position topics (/mviz/position/<id>[/n])
-and the PositionRef link records at to_dict() time, exactly like user code.
+model derives the stored generated position topics (/mviz/tf/<id>[/n])
+and the TFRef link records at to_dict() time, exactly like user code.
 """
 
 from pathlib import Path
@@ -72,17 +72,17 @@ def test_catalog_shape_and_meta(tmp_path):
     # 2 user topics + 1 generated position topic (vehicle ephemeris)
     assert [t["path"] for t in cat["topics"]] == ["/propulsion/thrust",
                                                   "/telecom/link",
-                                                  "/mviz/position/vehicle"]
+                                                  "/mviz/tf/vehicle"]
     assert [t.get("generated") for t in cat["topics"]] == [None, None, True]
     veh = next(o for o in cat["objects"] if o["id"] == "vehicle")
     assert veh["born"] == 0.0 and veh["died"] == 80.0 and veh["state"] == "deactivated"
-    assert veh["position_topic"] == "/mviz/position/vehicle"
-    assert veh["position_type"] == "ephemeris"
-    assert veh["position_refs"] == {"t": [0.0], "topics": ["/mviz/position/vehicle"]}
+    assert veh["tf_topic"] == "/mviz/tf/vehicle"
+    assert veh["tf_type"] == "ephemeris"
+    assert veh["tf_refs"] == {"t": [0.0], "topics": ["/mviz/tf/vehicle"]}
     assert veh["geometry"]["type_name"] == "cylinder"
     assert veh["topics"] == ["/propulsion/thrust", "/telecom/link"]
     net = next(o for o in cat["objects"] if o["id"] == "net")
-    assert net["abstract"] is True and net["position_topic"] is None
+    assert net["abstract"] is True and net["tf_topic"] is None
     assert net["parent"] == "vehicle"
     assert "payload" not in cat["events"][0]
     m = bag.meta()
@@ -104,10 +104,10 @@ def test_lazy_window_read_and_decimation(tmp_path):
     bag.close()
 
 
-def test_generated_position_topic_window(tmp_path):
+def test_generated_tf_topic_window(tmp_path):
     """Object position is served as an ordinary stored topic window."""
     bag = BagReader(write(tmp_path, base_rec()))
-    win = bag.read_window("/mviz/position/vehicle", 0.0, 100.0, 0)
+    win = bag.read_window("/mviz/tf/vehicle", 0.0, 100.0, 0)
     assert win["ros_type"] == "missionviz_msgs/EphemerisSample"
     assert win["count"] == 1
     assert list(win["columns"]["x"]) == [6.4e6]
@@ -147,12 +147,12 @@ def test_invalid_state_and_position_link(tmp_path):
     rec = base_rec()
     veh = rec["objects"][0]
     veh["samples"].insert(1, {"t": 5.0, "state": 7})       # invalid state value
-    veh["position_refs"]["t"].append(6.0)                  # link at an undeclared topic
-    veh["position_refs"]["topics"].append("/nope/pos")
+    veh["tf_refs"]["t"].append(6.0)                  # link at an undeclared topic
+    veh["tf_refs"]["topics"].append("/nope/pos")
     bag = BagReader(write(tmp_path, rec))
     errs = bag.catalog["parse_errors"]
     assert any("invalid state 7" in e for e in errs)
-    assert any("position link points at undeclared topic '/nope/pos'" in e for e in errs)
+    assert any("TF link points at undeclared topic '/nope/pos'" in e for e in errs)
     bag.close()
 
 
@@ -225,26 +225,26 @@ def test_position_kind_switching_segments(tmp_path):
     bag = BagReader(write(tmp_path, _kind_switch_model().to_dict(), "switch.bag"))
     assert bag.catalog["parse_errors"] == []  # kind switches are legal now
     vv = next(o for o in bag.catalog["objects"] if o["id"] == "visiting_vehicle")
-    segs = vv["position_segments"]
+    segs = vv["tf_segments"]
     assert [s["kind"] for s in segs] == ["ephemeris", "relative_state", "relative_state", "ephemeris"]
     assert [s["topic"] for s in segs] == [
-        "/mviz/position/visiting_vehicle",
-        "/mviz/position/visiting_vehicle/2",
-        "/mviz/position/visiting_vehicle/3",
-        "/mviz/position/visiting_vehicle/4",
+        "/mviz/tf/visiting_vehicle",
+        "/mviz/tf/visiting_vehicle/2",
+        "/mviz/tf/visiting_vehicle/3",
+        "/mviz/tf/visiting_vehicle/4",
     ]
     assert segs[1]["reference_id"] == "station" and segs[2]["reference_id"] == "tug"
     assert (segs[1]["t0"], segs[1]["t1"]) == (40.0, 60.0)
     # single-value fields describe the first segment
-    assert vv["position_type"] == "ephemeris"
-    assert vv["position_topic"] == "/mviz/position/visiting_vehicle"
+    assert vv["tf_type"] == "ephemeris"
+    assert vv["tf_topic"] == "/mviz/tf/visiting_vehicle"
     # the object links to one generated topic per segment, at segment start times
-    assert vv["position_refs"] == {
+    assert vv["tf_refs"] == {
         "t": [0.0, 40.0, 70.0, 90.0],
-        "topics": ["/mviz/position/visiting_vehicle",
-                   "/mviz/position/visiting_vehicle/2",
-                   "/mviz/position/visiting_vehicle/3",
-                   "/mviz/position/visiting_vehicle/4"],
+        "topics": ["/mviz/tf/visiting_vehicle",
+                   "/mviz/tf/visiting_vehicle/2",
+                   "/mviz/tf/visiting_vehicle/3",
+                   "/mviz/tf/visiting_vehicle/4"],
     }
     # every position sample is served, each segment with its own message type
     counts = []
@@ -263,7 +263,7 @@ def test_kind_switch_roundtrip_byte_identical(tmp_path):
     path = write(tmp_path, _kind_switch_model().to_dict(), "switch.bag")
     d = read_bag(path)
     vv = next(o for o in d["objects"] if o["id"] == "visiting_vehicle")
-    refs = vv["position_refs"]
+    refs = vv["tf_refs"]
     types = {t["path"]: t["type"] for t in d["topics"]}
     assert [types[a] for a in refs["topics"]] == ["ephemeris", "relative_state",
                                                  "relative_state", "ephemeris"]

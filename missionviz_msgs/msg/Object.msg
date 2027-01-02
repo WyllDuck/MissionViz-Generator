@@ -4,9 +4,9 @@
 # `rostopic echo /mviz/objects`). Snapshots are written ONLY ON CHANGE:
 # a new snapshot is emitted when a non-position field changes (born, label,
 # parent, state, geometry). Position does NOT live in this message — it is
-# stored in the generated position topics under /mviz/position/<id>[/n]
+# stored in the generated main-TF topics under /mviz/tf/<id>[/n]
 # (EphemerisSample / RelativeState series), linked to the object through
-# the reserved subtopic /mviz/objects/<id>/position (missionviz_msgs/PositionRef).
+# the reserved subtopic /mviz/objects/<id>/tf (missionviz_msgs/TFRef).
 # A new snapshot updates the previous state of the same object id; a snapshot
 # with state=STATE_DEACTIVATED kills the object (it stops transmitting
 # topics under its name); state=STATE_IDLE keeps it alive but not drawn

@@ -17,9 +17,9 @@ topic list during the recording is recorded as a new full-list TopicList at
 the change timestamp. Object snapshots on /mviz/objects are written ONLY ON
 CHANGE (born / state / geometry); position does not live in them — the module
 stores each object's position series (resampled to a deterministic 1 Hz grid
-here) as generated topics under /mviz/position/<id>, declared in /mviz/meta,
-and links the object to them by address through /mviz/objects/<id>/position
-PositionRef records. The high-rate ephemeris series are also retained as
+here) as generated topics under /mviz/tf/<id>, declared in /mviz/meta,
+and links the object to them by address through /mviz/objects/<id>/tf
+TFRef records. The high-rate ephemeris series are also retained as
 /ephemeris/<object> data topics (optional extra telemetry alongside the
 generated position topic), and the relative-state edge series as /tf/<object>
 data topics for the objects that have one.
@@ -1237,7 +1237,7 @@ def build_demo_recording() -> dict:
     # The module applies the position storage design canonically: snapshots
     # are emitted only on change (born / state / geometry), and each object's
     # position series (resampled to the 1 Hz snapshot grid here) is stored as
-    # generated /mviz/position/<id> topics with PositionRef link records.
+    # generated /mviz/tf/<id> topics with TFRef link records.
     rec = Recording("invented-ascent-multipart", EPOCH, T)
     for s in segments:
         rec.add_segment(Segment(s["name"], s["t_start"], s["t_end"]))
@@ -1371,7 +1371,7 @@ def validate_demo_recording(rec: dict) -> None:
                 f"{object_id} snapshot times not increasing")
         require(times[0] >= 0.0 and times[-1] <= duration,
                 f"{object_id} snapshot outside recording")
-        refs = obj.get("position_refs") or {"t": [], "topics": []}
+        refs = obj.get("tf_refs") or {"t": [], "topics": []}
         require(len(refs["t"]) == len(refs["topics"]), f"{object_id} invalid position refs")
         positioned_addrs = [a for a in refs["topics"] if a]
         abstract = not positioned_addrs
@@ -1503,7 +1503,7 @@ def validate_demo_recording(rec: dict) -> None:
                 topics[path]["frame"] == "body", f"{path} matrix metadata changed")
     for object_id, offset in (("electronics_bay", [0.0, 0.0, 6.0]),
                               ("antenna", [0.0, 0.0, 7.5])):
-        gen = topics[f"/mviz/position/{object_id}"]
+        gen = topics[f"/mviz/tf/{object_id}"]
         for row in gen["series"]["position"]:
             require(np.allclose(row, offset, atol=2e-6, rtol=0),
                     f"{object_id} fixed offset changed")
@@ -1543,7 +1543,7 @@ def main() -> None:
     write_bag(OUT, rec)
     n_messages = (1 + len(rec["events"])
                   + sum(len(obj["samples"]) for obj in rec["objects"])
-                  + sum(len(obj.get("position_refs", {}).get("t", [])) for obj in rec["objects"])
+                  + sum(len(obj.get("tf_refs", {}).get("t", [])) for obj in rec["objects"])
                   + sum(len(obj["connections"]["t"]) for obj in rec["objects"])
                   + sum(len(topic["series"]["t"]) for topic in rec["topics"]))
     print(f"wrote {OUT} ({OUT.stat().st_size / 1024 / 1024:.1f} MB, "

@@ -30,7 +30,7 @@ order). The model classes represent the same information as class instances;
 The same module also provides **BagReader**, the shared LAZY serving reader:
 the instance the MissionViz backend loads the bag into and serves the
 frontend from. It reads the catalog, events, objects (with lifecycle
-derivations and generated /mviz/position/<id> position topics) and connections
+derivations and generated /mviz/tf/<id> position topics) and connections
 eagerly, and topic series windows (`read_window`) and raw message text
 (`read_topic_text` / `read_topic_message`) lazily on demand — the
 `rostopic list`/`info`/`echo` equivalents. Both APIs share the format
@@ -54,17 +54,17 @@ from rosbags.typesys.msg import normalize_msgtype, denormalize_msgtype
 from missionviz_msgs.bagio import (KIND_FOR_ROS_TYPE, META_TOPIC, EVENTS_TOPIC,
                                    OBJECTS_TOPIC, MARKER_TYPE_NAMES, STATE_ACTIVE,
                                    STATE_DEACTIVATED, STATE_IDLE, POSITION_NONE, POSITION_EPHEMERIS,
-                                   POSITION_RELATIVE, POSITION_PREFIX, connections_topic,
-                                   position_link_topic, normalize_path)
+                                   POSITION_RELATIVE, TF_PREFIX, connections_topic,
+                                   tf_link_topic, normalize_path)
 from missionviz_msgs.matrix import MATRIX_ROS_TYPE, matrix_from_message
 from missionviz_msgs.types import get_typestore, epoch_to_ns
 
 __all__ = ["read_bag", "BagReader"]
 
 TOPIC_LIST_ROS_TYPE = "missionviz_msgs/TopicList"
-POSITION_REF_ROS_TYPE = "missionviz_msgs/PositionRef"
+TF_REF_ROS_TYPE = "missionviz_msgs/TFRef"
 _CONNECTIONS_RE = re.compile("^" + re.escape(OBJECTS_TOPIC) + r"/([^/]+)/topics$")
-_POSITION_LINK_RE = re.compile("^" + re.escape(OBJECTS_TOPIC) + r"/([^/]+)/position$")
+_TF_LINK_RE = re.compile("^" + re.escape(OBJECTS_TOPIC) + r"/([^/]+)/tf$")
 
 # Series columns that the writer accepts as scalar-or-per-sample metadata;
 # the reader collapses them to a scalar when every sample agrees.
@@ -204,7 +204,7 @@ def _read_objects(reader, ts, conn, epoch_ns, errors) -> tuple[list[dict], dict]
             state = obj["_last_state"]
         obj["_last_state"] = state
         # Position is not part of Object messages: it lives in the generated
-        # /mviz/position/<id> topics, joined via the PositionRef link records.
+        # /mviz/tf/<id> topics, joined via the TFRef link records.
         sample = {"t": t, "state": state, "geometry": None}
         if m.has_geometry:
             try:
@@ -226,24 +226,23 @@ def _read_objects(reader, ts, conn, epoch_ns, errors) -> tuple[list[dict], dict]
     return out, objects
 
 
-def _read_position_refs(reader, ts, connections, objects_by_id, meta, epoch_ns,
+def _read_tf_refs(reader, ts, connections, objects_by_id, meta, epoch_ns,
                         errors) -> None:
-    """Parse the reserved /mviz/objects/<id>/position PositionRef link
+    """Parse the reserved /mviz/objects/<id>/tf TFRef link
     records: the address of each object's active generated position topic."""
     declared = {normalize_path(ti.topic): ti for ti in meta.topics}
-    linked: set[str] = set()
     for topic, conn in sorted(connections.items()):
-        match = _POSITION_LINK_RE.match(topic)
+        match = _TF_LINK_RE.match(topic)
         if not match:
             continue
         oid = match.group(1)
         obj = objects_by_id.get(oid)
         if obj is None:
-            errors.append(f"{topic}: position links for unknown object {oid!r} — ignored")
+            errors.append(f"{topic}: TF links for unknown object {oid!r} — ignored")
             continue
-        if denormalize_msgtype(conn.msgtype) != POSITION_REF_ROS_TYPE:
-            errors.append(f"{topic}: expected {POSITION_REF_ROS_TYPE}, got "
-                          f"{denormalize_msgtype(conn.msgtype)} — position links ignored")
+        if denormalize_msgtype(conn.msgtype) != TF_REF_ROS_TYPE:
+            errors.append(f"{topic}: expected {TF_REF_ROS_TYPE}, got "
+                          f"{denormalize_msgtype(conn.msgtype)} — TF links ignored")
             continue
         ts_list, addrs = [], []
         for _, ts_ns, raw in reader.messages(connections=[conn]):
@@ -257,17 +256,16 @@ def _read_position_refs(reader, ts, connections, objects_by_id, meta, epoch_ns,
             if addr:
                 ti = declared.get(addr)
                 if ti is None:
-                    errors.append(f"object {oid!r} @ T+{t:.3f}s: position link points at "
+                    errors.append(f"object {oid!r} @ T+{t:.3f}s: TF link points at "
                                   f"undeclared topic {addr!r} — link ignored")
                     continue
                 kind = KIND_FOR_ROS_TYPE.get(_ros1_name(ti.ros_type))
                 if kind not in ("ephemeris", "relative_state"):
-                    errors.append(f"object {oid!r} @ T+{t:.3f}s: position link points at "
+                    errors.append(f"object {oid!r} @ T+{t:.3f}s: TF link points at "
                                   f"{addr!r} ({kind} topic) — not a position topic, link ignored")
                     continue
-                linked.add(addr)
             if ts_list and t < ts_list[-1]:
-                errors.append(f"object {oid!r} @ T+{t:.3f}s: position link times must be "
+                errors.append(f"object {oid!r} @ T+{t:.3f}s: TF link times must be "
                               f"non-decreasing — record ignored")
                 continue
             if ts_list and addr == addrs[-1]:
@@ -277,13 +275,59 @@ def _read_position_refs(reader, ts, connections, objects_by_id, meta, epoch_ns,
             ts_list.append(t)
             addrs.append(addr)
         if ts_list:
-            obj["position_refs"] = {"t": ts_list, "topics": addrs}
-    # generated position topics not linked by any object are reported
+            obj["tf_refs"] = {"t": ts_list, "topics": addrs}
+    # generated TF topics must be either main-linked (TFRef) or connected
+    # as sub-TFs via a topics list — anything else is reported and ignored
+    linked_owner = {a: oid for oid, addrs in
+                    ((o["id"], (o.get("tf_refs") or {}).get("topics", []))
+                     for o in objects_by_id.values()) for a in addrs if a}
+    connected = _connected_paths(objects_by_id.values())
     for ti in meta.topics:
         path = normalize_path(ti.topic)
-        if path.startswith(POSITION_PREFIX + "/") and path not in linked:
-            errors.append(f"generated position topic {path!r} is not linked by any object — "
-                          f"topic ignored")
+        if (path.startswith(TF_PREFIX + "/") and path not in linked_owner
+                and path not in connected):
+            errors.append(f"generated TF topic {path!r} is neither main-linked nor "
+                          f"connected as a sub-TF — topic ignored")
+    _check_subtf_conflicts(list(objects_by_id.values()), linked_owner, errors.append)
+
+
+def _connected_paths(objects) -> set[str]:
+    """All topic paths appearing in any object's topics-list connections."""
+    out = set()
+    for o in objects:
+        conn = o.get("connections") or {}
+        for paths in conn.get("topics", []):
+            for p in paths:
+                out.add(normalize_path(p))
+    return out
+
+
+def _check_subtf_conflicts(objects, linked_owner: dict, error_fn) -> None:
+    """A generated TF connected via a topics list must not be any object's
+    main TF (TFRef-linked): report the user error and drop the connection
+    (the offending information is ignored, never corrected)."""
+    for obj in objects:
+        conn = obj.get("connections")
+        if not conn:
+            continue
+        oid = obj.get("id", "?")
+        new_topics = []
+        changed = False
+        for t, paths in zip(conn["t"], conn["topics"]):
+            kept = []
+            for p in paths:
+                np = normalize_path(p)
+                owner = linked_owner.get(np)
+                if np.startswith(TF_PREFIX + "/") and owner is not None:
+                    error_fn(f"object '{oid}' @ T+{float(t):.3f}s: TF '{np}' is the main TF "
+                             f"of object '{owner}' — cannot be connected as a sub-TF; "
+                             f"connection ignored")
+                    changed = True
+                    continue
+                kept.append(p)
+            new_topics.append(kept)
+        if changed:
+            conn["topics"] = new_topics
 
 
 def _read_connections(reader, ts, connections, objects_by_id, declared, epoch_ns,
@@ -440,7 +484,7 @@ def _read_topics(reader, ts, connections, meta, epoch_ns, errors) -> tuple[list[
         dark = _dark_pairs(ti)
         if dark:
             topics[-1]["dark"] = dark
-        if path.startswith(POSITION_PREFIX + "/"):
+        if path.startswith(TF_PREFIX + "/"):
             topics[-1]["generated"] = True
     return topics, declared
 
@@ -505,17 +549,19 @@ def read_bag(path, *, typestore=None) -> dict:
         objects, objects_by_id = _read_objects(reader, ts, objects_conn, epoch_ns, errors)
         topics, declared = _read_topics(reader, ts, connections, meta, epoch_ns, errors)
         _read_connections(reader, ts, connections, objects_by_id, declared, epoch_ns, errors)
-        _read_position_refs(reader, ts, connections, objects_by_id, meta, epoch_ns, errors)
-        # Object order: the bag index lists connection records in creation
-        # order, which for bags written by write_bag is the recording dict's
-        # object order (the snapshot stream itself is timestamp-merged on
-        # read, so first appearance there is NOT the write order). Objects
-        # without a /topics connection record (no TopicList messages) fall
-        # back to their first-appearance order, after the connected ones.
+        _read_tf_refs(reader, ts, connections, objects_by_id, meta, epoch_ns, errors)
+        # Object order: write_bag creates every object's /mviz/objects/<id>/tf
+        # connection in recording-dict order (one TFRef record per object, an
+        # empty address for abstract objects), and the bag header lists
+        # connections in creation order — so header positions recover the
+        # dict order exactly (the snapshot stream itself is timestamp-merged
+        # on read, so first appearance there is NOT the write order). Bags
+        # not written by write_bag may lack the /tf connection; those objects
+        # fall back to first-appearance order, after the linked ones.
         header_pos = {c.topic: i for i, c in enumerate(reader.connections)}
         stream_pos = {o["id"]: i for i, o in enumerate(objects)}
         base = len(header_pos)
-        objects.sort(key=lambda o: header_pos.get(connections_topic(o["id"]),
+        objects.sort(key=lambda o: header_pos.get(tf_link_topic(o["id"]),
                                                   base + stream_pos[o["id"]]))
     rec = {"schema_version": "3.0-bag",
            "name": meta.name, "epoch": meta.epoch,
@@ -565,7 +611,7 @@ COLUMNS = {
 SUPPORTED_MARKER_TYPES = frozenset((1, 2, 3, 10))  # CUBE, SPHERE, CYLINDER, MESH_RESOURCE
 
 # Reserved namespace: data topics must not live under /mviz/ (metadata only),
-# except the system-generated position topics under /mviz/position/.
+# except the system-generated position topics under /mviz/tf/.
 RESERVED_PREFIX = "/mviz/"
 
 
@@ -662,10 +708,22 @@ class BagReader:
         self._bag_md5 = hashlib.md5(self.path.read_bytes()).hexdigest()
         self.events = self._read_events()
         self.objects = self._read_objects()
+        self._sort_objects()
         self._read_connections()
-        self._read_position_refs()
+        self._read_tf_refs()
         self._validate_parents()
         self.catalog = self._build_catalog()
+
+    def _sort_objects(self) -> None:
+        """Catalog object order = the recording-dict order: write_bag creates
+        each object's /mviz/objects/<id>/tf connection in dict order (see
+        read_bag). Objects without one (foreign bags) fall back to
+        first-appearance order, after the linked ones."""
+        header_pos = {c.topic: i for i, c in enumerate(self.reader.connections)}
+        stream_pos = {o["id"]: i for i, o in enumerate(self.objects)}
+        base = len(header_pos)
+        self.objects.sort(key=lambda o: header_pos.get(tf_link_topic(o["id"]),
+                                                       base + stream_pos[o["id"]]))
 
     def close(self) -> None:
         try:
@@ -707,10 +765,10 @@ class BagReader:
         """Parse the /mviz/objects snapshot stream into object records.
 
         Position is NOT read from the snapshots (Object messages carry no
-        position): it lives in the generated /mviz/position/<id> topics,
-        joined via the PositionRef link records read in _read_position_refs.
+        position): it lives in the generated /mviz/tf/<id> topics,
+        joined via the TFRef link records read in _read_tf_refs.
         Each object record:
-        {id, label, parent, born, died, state, geometry, position_refs, idle}.
+        {id, label, parent, born, died, state, geometry, tf_refs, idle}.
         `idle` lists the [t1, t2] periods in which the object is alive but
         not drawn (STATE_IDLE snapshots); position topics keep emitting.
         """
@@ -745,7 +803,7 @@ class BagReader:
                 obj = objects[oid] = {
                     "id": oid, "label": "", "parent": "", "born": t, "died": None,
                     "state": 0, "geometry": None, "_last_state": 0,
-                    "position_refs": {"t": [], "topics": []},
+                    "tf_refs": {"t": [], "topics": []},
                     "idle": [], "_idle_start": None,
                 }
                 order.append(oid)
@@ -796,24 +854,23 @@ class BagReader:
             out.append(obj)
         return out
 
-    def _read_position_refs(self) -> None:
-        """Parse the reserved /mviz/objects/<id>/position PositionRef link
+    def _read_tf_refs(self) -> None:
+        """Parse the reserved /mviz/objects/<id>/tf TFRef link
         records and derive each object's abstract flag + position segments."""
         declared = {normalize_path(ti.topic): ti for ti in self._meta.topics}
         by_id = {o["id"]: o for o in self.objects}
-        linked: set[str] = set()
         for topic, conn in sorted(self.connections.items()):
-            match = _POSITION_LINK_RE.match(topic)
+            match = _TF_LINK_RE.match(topic)
             if not match:
                 continue
             oid = match.group(1)
             obj = by_id.get(oid)
             if obj is None:
-                self._error(f"{topic}: position links for unknown object '{oid}' — ignored")
+                self._error(f"{topic}: TF links for unknown object '{oid}' — ignored")
                 continue
-            if denormalize_msgtype(conn.msgtype) != POSITION_REF_ROS_TYPE:
-                self._error(f"{topic}: expected {POSITION_REF_ROS_TYPE}, got "
-                            f"{denormalize_msgtype(conn.msgtype)} — position links ignored")
+            if denormalize_msgtype(conn.msgtype) != TF_REF_ROS_TYPE:
+                self._error(f"{topic}: expected {TF_REF_ROS_TYPE}, got "
+                            f"{denormalize_msgtype(conn.msgtype)} — TF links ignored")
                 continue
             with self.lock:
                 msgs = list(self.reader.messages(connections=[conn]))
@@ -829,17 +886,16 @@ class BagReader:
                 if addr:
                     ti = declared.get(addr)
                     if ti is None:
-                        self._error(f"object '{oid}' at T+{t:.3f}s: position link points at "
+                        self._error(f"object '{oid}' at T+{t:.3f}s: TF link points at "
                                     f"undeclared topic '{addr}' — link ignored")
                         continue
                     kind = KIND_FOR_ROS_TYPE.get(_ros1_name(ti.ros_type))
                     if kind not in ("ephemeris", "relative_state"):
-                        self._error(f"object '{oid}' at T+{t:.3f}s: position link points at "
+                        self._error(f"object '{oid}' at T+{t:.3f}s: TF link points at "
                                     f"'{addr}' ({kind} topic) — not a position topic, link ignored")
                         continue
-                    linked.add(addr)
                 if ts_list and t < ts_list[-1]:
-                    self._error(f"object '{oid}' at T+{t:.3f}s: position link times must be "
+                    self._error(f"object '{oid}' at T+{t:.3f}s: TF link times must be "
                                 f"non-decreasing — record ignored")
                     continue
                 if ts_list and addr == addrs[-1]:
@@ -849,25 +905,35 @@ class BagReader:
                 ts_list.append(t)
                 addrs.append(addr)
             if ts_list:
-                obj["position_refs"] = {"t": ts_list, "topics": addrs}
+                obj["tf_refs"] = {"t": ts_list, "topics": addrs}
         for obj in self.objects:
-            refs = obj["position_refs"]
+            refs = obj["tf_refs"]
             obj["abstract"] = not any(addr for addr in refs["topics"])
             if obj["geometry"] is not None and obj["abstract"]:
                 self._error(f"object '{obj['id']}': has geometry but no position (abstract objects "
                             f"are not drawn on the map)")
-            obj["position_segments"] = self._derive_position_segments(obj)
-            first = obj["position_segments"][0] if obj["position_segments"] else None
-            obj["position_topic"] = first["topic"] if first else None
-            obj["position_type"] = first["kind"] if first else None
-            obj["position_t_start"] = first["t0"] if first else None
-            obj["position_t_end"] = first["t1"] if first else None
-        # generated position topics not linked by any object are reported
+            obj["tf_segments"] = self._derive_tf_segments(obj)
+            first = obj["tf_segments"][0] if obj["tf_segments"] else None
+            obj["tf_topic"] = first["topic"] if first else None
+            obj["tf_type"] = first["kind"] if first else None
+            obj["tf_t_start"] = first["t0"] if first else None
+            obj["tf_t_end"] = first["t1"] if first else None
+        # generated TF topics must be either main-linked (TFRef) or connected
+        # as sub-TFs (TopicList); anything else is a user error, reported and
+        # ignored. A sub-TF connection to another object's main TF is also an
+        # error (each TF has exactly one owner object).
+        linked_owner: dict[str, str] = {}
+        for obj in self.objects:
+            for addr in obj["tf_refs"]["topics"]:
+                if addr:
+                    linked_owner[addr] = obj["id"]
+        connected = _connected_paths(self.objects)
         for ti in self._meta.topics:
             path = normalize_path(ti.topic)
-            if path.startswith(POSITION_PREFIX + "/") and path not in linked:
-                self._error(f"generated position topic '{path}' is not linked by any object — "
-                            f"topic ignored")
+            if path.startswith(TF_PREFIX + "/") and path not in linked_owner and path not in connected:
+                self._error(f"generated TF topic {path!r} is neither main-linked nor "
+                            f"connected as a sub-TF — topic ignored")
+        _check_subtf_conflicts(self.objects, linked_owner, self._error)
 
     def _first_message_metadata(self, path: str) -> dict:
         """Kind-specific metadata from the FIRST message of a generated
@@ -896,24 +962,24 @@ class BagReader:
         self._first_msg_meta[path] = out
         return out
 
-    def _derive_position_segments(self, obj: dict) -> list[dict]:
-        """Catalog position_segments[] for an object, derived from its link
+    def _derive_tf_segments(self, obj: dict) -> list[dict]:
+        """Catalog tf_segments[] for an object, derived from its link
         records + the linked generated topics' TopicInfo (windows) and first
         messages (frame / reference identity)."""
         meta_by_path = {normalize_path(ti.topic): ti for ti in self._meta.topics}
         segs = []
-        refs = obj["position_refs"]
+        refs = obj["tf_refs"]
         for i, addr in enumerate(refs["topics"]):
             if not addr:
                 continue
             ti = meta_by_path.get(addr)
             if ti is None:
-                continue  # already reported in _read_position_refs
+                continue  # already reported in _read_tf_refs
             kind = KIND_FOR_ROS_TYPE.get(_ros1_name(ti.ros_type), "scalar")
             extra = self._first_message_metadata(addr)
             if kind == "relative_state":
-                label = ("position" if not segs else
-                         f"position · relative to {extra.get('reference_id', '')}")
+                label = ("main tf" if not segs else
+                         f"main tf · relative to {extra.get('reference_id', '')}")
                 seg = {"t0": float(ti.t_start), "t1": float(ti.t_end),
                        "kind": "relative_state", "topic": addr, "label": label,
                        "reference_id": extra.get("reference_id", ""),
@@ -921,7 +987,7 @@ class BagReader:
                        "frame_id": extra.get("frame_id", ""),
                        "frame_type": extra.get("frame_type", 1)}
             else:
-                label = "position" if not segs else f"position #{len(segs) + 1}"
+                label = "main tf" if not segs else f"main tf #{len(segs) + 1}"
                 seg = {"t0": float(ti.t_start), "t1": float(ti.t_end),
                        "kind": "ephemeris", "topic": addr, "label": label,
                        "frame": extra.get("frame", 1),
@@ -1003,10 +1069,15 @@ class BagReader:
     def _build_catalog(self) -> dict:
         meta = self._meta
         bag_topics = set(self.connections)
+        # main TFs (TFRef-linked) vs sub-TFs (topics-list connections only)
+        main_linked = {a for o in self.objects
+                       for a in (o.get("tf_refs") or {}).get("topics", []) if a}
+        connected_all = _connected_paths(self.objects)
+        catalog_order = [ti.topic for ti in meta.topics]
         topics = []
         for ti in meta.topics:
             path = ti.topic
-            if path.startswith(RESERVED_PREFIX) and not path.startswith(POSITION_PREFIX + "/"):
+            if path.startswith(RESERVED_PREFIX) and not path.startswith(TF_PREFIX + "/"):
                 self._error(f"topic '{path}': data topics must not live under the reserved "
                             f"{RESERVED_PREFIX}* namespace — topic ignored")
                 continue
@@ -1026,18 +1097,32 @@ class BagReader:
             dark = _dark_pairs(ti)
             if dark:
                 topics[-1]["dark"] = dark
-            if path.startswith(POSITION_PREFIX + "/"):
+            if path.startswith(TF_PREFIX + "/"):
                 topics[-1]["generated"] = True
+                if path in main_linked:
+                    topics[-1]["tf"] = "main"
+                elif path in connected_all:
+                    topics[-1]["tf"] = "sub"
         declared = {t["path"] for t in topics}
         for path, conn in sorted(self.connections.items()):
             if (path in (META_TOPIC, EVENTS_TOPIC, OBJECTS_TOPIC)
-                    or _CONNECTIONS_RE.match(path) or _POSITION_LINK_RE.match(path)):
+                    or _CONNECTIONS_RE.match(path) or _TF_LINK_RE.match(path)):
                 continue  # reserved metadata streams, not data topics
             if path not in declared and not path.startswith(RESERVED_PREFIX):
                 self._error(f"topic '{path}': present in the bag but not declared in "
                             f"/mviz/meta — topic ignored")
         objects = []
         for obj in self.objects:
+            # union of connected paths per object, in catalog order, computed
+            # from the (conflict-cleaned) connection records
+            connected = {p for paths in (obj.get("connections") or {}).get("topics", [])
+                         for p in paths}
+            obj_topics = [p for p in catalog_order if p in connected]
+            sub_tfs = []
+            for p in obj_topics:
+                if p.startswith(TF_PREFIX + "/") and p not in main_linked:
+                    name = re.sub(r"/\d+$", "", p[len(TF_PREFIX) + 1:])
+                    sub_tfs.append({"path": p, "name": name})
             objects.append({
                 "id": obj["id"], "label": obj["label"] or obj["id"],
                 "parent": obj["parent"] or None,
@@ -1046,16 +1131,18 @@ class BagReader:
                 "state": ("deactivated" if obj["died"] is not None
                           else "idle" if obj["state"] == STATE_IDLE else "active"),
                 "abstract": bool(obj["abstract"]),
-                "position_type": obj["position_type"],
-                "position_topic": obj["position_topic"],
-                "position_t_start": obj["position_t_start"],
-                "position_t_end": obj["position_t_end"],
-                "position_segments": obj.get("position_segments", []),
-                "position_refs": obj.get("position_refs", {"t": [], "topics": []}),
+                "tf_type": obj["tf_type"],
+                "tf_topic": obj["tf_topic"],
+                "tf_t_start": obj["tf_t_start"],
+                "tf_t_end": obj["tf_t_end"],
+                "tf_segments": obj.get("tf_segments", []),
+                "tf_refs": obj.get("tf_refs", {"t": [], "topics": []}),
                 "geometry": obj["geometry"],
-                "topics": obj["topics"],
+                "topics": obj_topics,
                 "connections": obj["connections"],
             })
+            if sub_tfs:
+                objects[-1]["sub_tfs"] = sub_tfs
             if obj.get("idle"):
                 objects[-1]["idle"] = [[float(a), float(b)] for a, b in obj["idle"]]
         return {
@@ -1110,7 +1197,7 @@ class BagReader:
                 changed.append(change)
         def _pos_sig(o):
             return tuple((s.get("kind"), s.get("reference_id"), s.get("t0"), s.get("t1"))
-                         for s in o.get("position_segments", []))
+                         for s in o.get("tf_segments", []))
         changed_objects = [
             {"object": oid,
              "born": [old_o[oid]["born"], new_o[oid]["born"]],
@@ -1146,7 +1233,7 @@ class BagReader:
         Returns {"ros_type", "count", "columns": {name: np.ndarray | list}}.
         Numeric columns are ndarrays; new-type string columns are lists.  The
         same stride indices are applied to both. Raises KeyError for unknown
-        topics. Generated position topics (/mviz/position/<id>[/n]) are
+        topics. Generated position topics (/mviz/tf/<id>[/n]) are
         ordinary stored topics and are served like any other.
         """
         with self.lock:

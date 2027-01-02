@@ -15,11 +15,11 @@ Schema 3.0-bag (object-based):
   state (active/deactivated), and an RViz-style visualization_msgs/Marker
   geometry (MESH_RESOURCE file address or CUBE/SPHERE/CYLINDER/... primitives).
   Snapshots are written only on change; position does NOT live in them.
-- Position is stored in generated topics under /mviz/position/<id>[/n]
+- Position is stored in generated TF topics under /mviz/tf/<id>[/n]
   (EphemerisSample / RelativeState series, declared in /mviz/meta), written
-  by the module at generate() time; the object links to its active position
-  topic through the reserved subtopic /mviz/objects/<id>/position
-  (missionviz_msgs/PositionRef records).
+  by the module at generate() time; the object links to its active main TF
+  through the reserved subtopic /mviz/objects/<id>/tf
+  (missionviz_msgs/TFRef records). Sub-TFs live at /mviz/tf/<name>.
 
 `type` is the display kind (quaternion | scalar | text | matrix | ephemeris |
 relative_state) and maps to a ROS message type via ROS_TYPE_FOR_KIND.
@@ -59,8 +59,11 @@ POSITION_NONE = 0
 POSITION_EPHEMERIS = 1
 POSITION_RELATIVE = 2
 
-# Generated position topics live under this reserved prefix (system-written).
-POSITION_PREFIX = "/mviz/position"
+# Generated TF (frame) topics live under this reserved prefix (system-written).
+# Main TFs: /mviz/tf/<object_id>[/n] (one per position segment of the object).
+# Sub-TFs:  /mviz/tf/<name> (module-generated frames connected to objects via
+# their topics list — they have no object of their own).
+TF_PREFIX = "/mviz/tf"
 
 
 def connections_topic(object_id: str) -> str:
@@ -68,16 +71,22 @@ def connections_topic(object_id: str) -> str:
     return f"{OBJECTS_TOPIC}/{object_id}/topics"
 
 
-def position_topic(object_id: str, segment: int = 1) -> str:
-    """Stored generated position topic path for an object's segment
-    (1-based): /mviz/position/<id>, /mviz/position/<id>/2, ..."""
-    base = f"{POSITION_PREFIX}/{object_id}"
+def tf_topic(object_id: str, segment: int = 1) -> str:
+    """Stored generated main-TF topic path for an object's segment
+    (1-based): /mviz/tf/<id>, /mviz/tf/<id>/2, ..."""
+    base = f"{TF_PREFIX}/{object_id}"
     return base if segment <= 1 else f"{base}/{segment}"
 
 
-def position_link_topic(object_id: str) -> str:
-    """Reserved per-object subtopic carrying its PositionRef link records."""
-    return f"{OBJECTS_TOPIC}/{object_id}/position"
+def subtf_topic(name: str) -> str:
+    """Stored generated sub-TF topic path: /mviz/tf/<name> (global frame
+    namespace — a sub-TF has no object of its own)."""
+    return f"{TF_PREFIX}/{name}"
+
+
+def tf_link_topic(object_id: str) -> str:
+    """Reserved per-object subtopic carrying its TFRef main-TF link records."""
+    return f"{OBJECTS_TOPIC}/{object_id}/tf"
 
 
 def normalize_path(path: str) -> str:

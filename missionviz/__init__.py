@@ -36,7 +36,7 @@ from missionviz_msgs.bagio import (STATE_ACTIVE, STATE_DEACTIVATED,
                                    POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE,
                                    ROS_TYPE_FOR_KIND, KIND_FOR_ROS_TYPE,
                                    META_TOPIC, EVENTS_TOPIC, OBJECTS_TOPIC,
-                                   connections_topic, position_topic)
+                                   connections_topic, tf_topic)
 
 from .model import (Recording, MissionObject, Snapshot, DataTopic, Event, Segment,
                     Recordable, State, PositionKind,
@@ -44,7 +44,7 @@ from .model import (Recording, MissionObject, Snapshot, DataTopic, Event, Segmen
                     Geometry, PrimitiveGeometry, MeshGeometry,
                     position_from_dict, geometry_from_dict, t_from_absolute)
 from .rules import (Rule, Violation, ReservedNamespaceRule, PositionRule,
-                    ObjectTreeRule, ConnectionRule, GeometryRule, StateRule,
+                    ObjectTreeRule, ConnectionRule, TFRule, GeometryRule, StateRule,
                     LifecycleRule, EventStyleRule, DarkRule)
 from .orchestrator import Orchestrator, MissionVizOrchestrator, RuleViolationError
 from .translator import Translator, Ros1BagTranslator, Rosbag, write_bag
@@ -59,7 +59,7 @@ __all__ = [
     "position_from_dict", "geometry_from_dict", "t_from_absolute",
     # rules + orchestrator
     "Rule", "Violation", "ReservedNamespaceRule", "PositionRule", "ObjectTreeRule",
-    "ConnectionRule", "GeometryRule", "StateRule", "LifecycleRule", "EventStyleRule", "DarkRule",
+    "ConnectionRule", "TFRule", "GeometryRule", "StateRule", "LifecycleRule", "EventStyleRule", "DarkRule",
     "Orchestrator", "MissionVizOrchestrator", "RuleViolationError",
     # translator (write) + reader (read back)
     "Translator", "Ros1BagTranslator", "Rosbag", "write_bag", "read_bag", "BagReader",
@@ -68,5 +68,5 @@ __all__ = [
     "POSITION_NONE", "POSITION_EPHEMERIS", "POSITION_RELATIVE",
     "ROS_TYPE_FOR_KIND", "KIND_FOR_ROS_TYPE",
     "META_TOPIC", "EVENTS_TOPIC", "OBJECTS_TOPIC",
-    "connections_topic", "position_topic",
+    "connections_topic", "tf_topic",
 ]

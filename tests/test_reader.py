@@ -156,11 +156,12 @@ def test_synthetic_roundtrip_all_kinds(tmp_path):
     assert [o["id"] for o in d["objects"]] == ["vehicle", "antenna", "telecom_net"]
     # position moved out of the snapshots into generated topics + link records
     assert all("position" not in s for o in d["objects"] for s in o["samples"])
-    assert d["objects"][0]["position_refs"] == {"t": [0.0],
-                                                "topics": ["/mviz/position/vehicle"]}
-    assert d["objects"][1]["position_refs"] == {"t": [0.0],
-                                                "topics": ["/mviz/position/antenna"]}
-    assert "position_refs" not in d["objects"][2]  # abstract: no links
+    assert d["objects"][0]["tf_refs"] == {"t": [0.0],
+                                                "topics": ["/mviz/tf/vehicle"]}
+    assert d["objects"][1]["tf_refs"] == {"t": [0.0],
+                                                "topics": ["/mviz/tf/antenna"]}
+    # abstract: one empty-address link record at born, no generated topic
+    assert d["objects"][2]["tf_refs"] == {"t": [0.0], "topics": [""]}
 
     # semantic spot checks against the original model data
     scalar = d["topics"][0]["series"]

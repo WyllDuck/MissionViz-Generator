@@ -135,8 +135,8 @@ since the recording epoch (see [Generating with the module](08-generating-with-t
 A **time series** on `/mviz/objects` — one snapshot per object **state
 change** (written on change only: born, label, parent, state, geometry);
 a new snapshot updates the previous state of the same `id`. Position is
-NOT in this message — it lives in the generated `/mviz/position/<id>`
-topics. Source:
+NOT in this message — it lives in the generated TF topics under
+`/mviz/tf/` (the object's main TF at `/mviz/tf/<id>`). Source:
 [`missionviz_msgs/msg/Object.msg`](../missionviz_msgs/msg/Object.msg).
 
 | Parameter | Type | Units | Definition |
@@ -147,7 +147,7 @@ topics. Source:
 | `parent` | `string` | — | object-tree parent id, `""` = root — **not** the position/TF tree |
 | `state` | `uint8` | — | `0` ACTIVE · `1` DEACTIVATED — deactivation kills the object (born = first snapshot, died = last deactivation) · `2` IDLE — alive but not drawn on the map; an idle period runs from the IDLE snapshot to the next ACTIVE/DEACTIVATED snapshot (or the recording end), position topics keep emitting, idle never affects born/died (see [Objects](02-objects.md#idle--alive-but-not-drawn)) |
 | `has_geometry` | `bool` | — | `false` → no 3D representation |
-| position | — | — | **not in the message** — stored as generated topics under `/mviz/position/<id>`, linked via `/mviz/objects/<id>/position` (see [Objects](02-objects.md#generated-position-topics-stored-declared-linked-by-address)) |
+| position | — | — | **not in the message** — stored as generated TF topics under `/mviz/tf/` (main TF at `/mviz/tf/<id>`), linked via `/mviz/objects/<id>/tf` (see [Objects](02-objects.md#tf-topics-stored-declared-linked-by-address)) |
 | `geometry` | `visualization_msgs/Marker` | — | RViz-style marker (fields below) |
 
 Geometry (`visualization_msgs/Marker`) fields in use:
@@ -172,20 +172,24 @@ Example (one snapshot inside an object entry — the dict wraps samples as
 Model classes: `MissionObject("vehicle", "Vehicle")` +
 `add_snapshot(0.0, position=EphemerisPosition(...), geometry=PrimitiveGeometry("cylinder", scale=(5.0, 5.0, 20.0)))`.
 
-## `PositionRef` — object → position topic link
+## `TFRef` — object → main-TF link
 
-A **time series** on `/mviz/objects/<id>/position` — one record per link
+A **time series** on `/mviz/objects/<id>/tf` — one record per link
 change; the active record at *t* is the latest at or before *t*. Source:
-[`missionviz_msgs/msg/PositionRef.msg`](../missionviz_msgs/msg/PositionRef.msg).
+[`missionviz_msgs/msg/TFRef.msg`](../missionviz_msgs/msg/TFRef.msg).
 
 | Parameter | Type | Units | Definition |
 |---|---|---|---|
 | `header` | `std_msgs/Header` | — | `stamp` = change time (absolute) |
-| `topic` | `string` | — | full address of the active generated position topic, e.g. `/mviz/position/vehicle/2`; `""` = no position from this time on |
+| `topic` | `string` | — | full address of the active generated **main-TF** topic, e.g. `/mviz/tf/vehicle/2`; `""` = no main TF from this time on (an abstract object carries a single empty-address record at born) |
 
 Same full-record-at-change-time pattern as `TopicList` connections: every
 change recorded at its timestamp, non-decreasing times, no identical
-re-records. See [Objects](02-objects.md#generated-position-topics-stored-declared-linked-by-address).
+re-records. **Every object writes at least one record** — besides marking
+"no main TF" for abstract objects, the per-object `/tf` connection
+creation order is what lets the reader recover the recording's object
+order. Sub-TFs are **not** linked here — they connect through the
+object's topics list. See [Objects](02-objects.md#tf-topics-stored-declared-linked-by-address).
 
 ## `TopicList` — per-object topic connections
 
@@ -217,8 +221,8 @@ Model classes: `obj.connect(0.0, "/propulsion/thrust", "/telecom/link")` then
 
 ## `EphemerisSample` — absolute position and attitude
 
-Used for generated object position topics (`/mviz/position/<id>`),
-event locations, and `ephemeris` data topics. Source:
+Used for generated TF topics (main TFs `/mviz/tf/<id>`, sub-TFs
+`/mviz/tf/<name>`), event locations, and `ephemeris` data topics. Source:
 [`missionviz_msgs/msg/EphemerisSample.msg`](../missionviz_msgs/msg/EphemerisSample.msg).
 
 | Parameter | Type | Units | Definition |
@@ -248,8 +252,9 @@ Model class: `EphemerisPosition((3852570.0, -5075574.0, 276350.0), velocity=(0.0
 
 ## `RelativeState` — relative position and attitude
 
-Used for generated object position topics (`/mviz/position/<id>/n`),
-event locations, and `relative_state` data topics (the `/tf/...` edges of the position/TF tree).
+Used for generated TF topics (main TFs `/mviz/tf/<id>/n`, sub-TFs
+`/mviz/tf/<name>/n`), event locations, and `relative_state` data topics
+(the `/tf/...` edges of the TF tree).
 Source:
 [`missionviz_msgs/msg/RelativeState.msg`](../missionviz_msgs/msg/RelativeState.msg).
 

@@ -51,7 +51,7 @@ def test_orchestrator_accepts_idle(tmp_path):
     # the position-only update at 25 produced NO Object message
     assert counts["/mviz/objects"] == 3
     # position samples keep emitting through the idle period
-    assert counts["/mviz/position/shuttle"] == 4
+    assert counts["/mviz/tf/shuttle"] == 4
 
 
 def test_catalog_idle_periods(tmp_path):
@@ -154,7 +154,7 @@ def test_demo_satellite_idle_while_onboard():
         assert sat["idle"] == [[0.0, 520.0]]
         assert sat["born"] == 0.0 and sat["died"] is None and sat["state"] == "active"
         # position keeps emitting through the whole idle period
-        w = bag.read_window("/mviz/position/satellite", 0.0, 6000.0, 0)
+        w = bag.read_window("/mviz/tf/satellite", 0.0, 6000.0, 0)
         assert w["count"] == 6001
         # no other demo object is idle
         assert [o["id"] for o in bag.catalog["objects"] if o.get("idle")] == ["satellite"]

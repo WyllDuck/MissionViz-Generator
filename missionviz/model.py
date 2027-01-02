@@ -18,10 +18,10 @@ translator's `write_bag()` consumes.
 Position storage: users give each snapshot the position it has at that time
 (`add_snapshot(t, position=...)`, any rate) — the API is unchanged. At
 `to_dict()`/`generate()` time the module extracts the position series into
-generated, STORED topics under /mviz/position/<id>[/n] (one per position
+generated, STORED topics under /mviz/tf/<id>[/n] (one per position
 segment, declared in /mviz/meta) and links the object to them by address
-through position_refs records (written as PositionRef messages on
-/mviz/objects/<id>/position). Object snapshots are emitted only on change
+through tf_refs records (written as TFRef messages on
+/mviz/objects/<id>/tf). Object snapshots are emitted only on change
 (born, label, parent, state, geometry) — position-only updates produce no
 Object message.
 """
@@ -30,10 +30,12 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from enum import IntEnum
 import math
+import re
 
 from missionviz_msgs.bagio import (STATE_ACTIVE, STATE_DEACTIVATED, STATE_IDLE,
                                    POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE,
-                                   MARKER_TYPES, normalize_path, position_topic)
+                                   MARKER_TYPES, normalize_path, tf_topic,
+                                   subtf_topic, TF_PREFIX)
 from missionviz_msgs.types import epoch_to_ns
 
 
@@ -539,7 +541,7 @@ def _collapse(values):
     return first if all(v == first for v in values) else list(values)
 
 
-def _position_segment_key(pos: Position):
+def _tf_segment_key(pos: Position):
     """Segment identity of a position sample: kind only for ephemeris
     (frame may vary per sample inside a segment), kind + reference identity
     for relative positions."""
@@ -549,9 +551,25 @@ def _position_segment_key(pos: Position):
     return ("ephemeris",)
 
 
-def _generated_topic_dict(obj_id: str, index: int, run: list) -> dict:
-    """The recording-dict entry for one stored generated position topic
-    (one position segment of one object)."""
+def _runs_of(samples: list[tuple[float, Position]]) -> list[list[tuple[float, Position]]]:
+    """Segment a position-sample series into contiguous runs sharing the same
+    position description (kind + reference identity) — the grouping the format
+    uses for TF segments (main TFs and sub-TFs alike)."""
+    runs: list[list[tuple[float, Position]]] = []
+    for sample in samples:
+        key = _tf_segment_key(sample[1])
+        if not runs or _tf_segment_key(runs[-1][-1][1]) != key:
+            runs.append([])
+        runs[-1].append(sample)
+    return runs
+
+
+def _generated_topic_dict(path_base: str, label_base: str, index: int, run: list,
+                          t_start=None, t_end=None) -> dict:
+    """The recording-dict entry for one stored generated TF topic (one
+    segment of a main TF or of a sub-TF). `path_base`/`label_base` identify
+    the frame; `t_start`/`t_end` override the window (default: the run's
+    sample bounds)."""
     first = run[0][1]
     ts = [t for t, _ in run]
     if isinstance(first, EphemerisPosition):
@@ -585,10 +603,12 @@ def _generated_topic_dict(obj_id: str, index: int, run: list) -> dict:
             "target_id": _collapse([p.target_id for _, p in run]),
             "frame_id": _collapse([p.frame_id for _, p in run]),
         }
-    return {"path": position_topic(obj_id, index),
-            "name": "position" if index == 1 else f"position #{index}",
+    path = path_base if index <= 1 else f"{path_base}/{index}"
+    return {"path": path,
+            "name": label_base if index == 1 else f"{label_base} #{index}",
             "type": kind, "units": units, "frame": first.frame_id,
-            "t_start": ts[0], "t_end": ts[-1],
+            "t_start": float(t_start if t_start is not None else ts[0]),
+            "t_end": float(t_end if t_end is not None else ts[-1]),
             "const": False, "interp": "", "max_points": 0,
             "series": series, "generated": True}
 
@@ -601,7 +621,7 @@ def _series_row(series: dict, name: str, i: int, n: int, default=None):
     return v
 
 
-def _position_from_series_row(td: dict, i: int):
+def _tf_from_series_row(td: dict, i: int):
     """Rebuild a Position model object from row `i` of a generated
     position topic dict (used by Recording.from_dict)."""
     s = td["series"]
@@ -652,10 +672,15 @@ class MissionObject:
         self.connections: list[tuple[float, list[str]]] = []
         # Canonical position series: (t, Position) samples. add_snapshot()
         # appends here when a position is given; from_dict() rebuilds it from
-        # the stored generated topics via the object's position_refs links.
-        # to_dict() segments this series into the stored /mviz/position/<id>
-        # topics + position_refs link records.
+        # the stored generated topics via the object's tf_refs links.
+        # to_dict() segments this series into the stored /mviz/tf/<id>
+        # topics + tf_refs link records.
         self.position_samples: list[tuple[float, Position]] = []
+        # Sub-TF specs (frames with no object of their own, connected to this
+        # object via its topics list): {name, samples, t_start, t_end}.
+        # add_tf() appends here; to_dict()/generated_tf_topics() derive the
+        # stored /mviz/tf/<name> topics; from_dict() rebuilds them.
+        self.sub_tfs: list[dict] = []
 
     def add_snapshot(self, t, position=None, geometry=None, state=None,
                      label=None, parent=None) -> Snapshot:
@@ -672,6 +697,48 @@ class MissionObject:
         if position is not None:
             self.position_samples.append((float(t), position))
         return snap
+
+    def add_tf(self, name, samples, t_start=None, t_end=None, connect_at=None) -> dict:
+        """Declare a SUB-TF — a frame with no object of its own — connected to
+        this object through its topics list (e.g. a temperature-sensor frame
+        on a heatshield). The module generates the stored topic
+        /mviz/tf/<name> (segmented like a main TF if the position description
+        changes mid-recording), declares it in /mviz/meta with full TopicInfo,
+        and records the topics-list connection.
+
+        `samples` is a single Position (static frame) or a list of
+        (t, Position) pairs. `t_start`/`t_end` declare the frame's lifetime
+        (defaults: first sample time / the recording duration). `connect_at`
+        is when the sub-TF joins the topics list (default: t_start). The
+        sub-TF must not be any object's main TF — names are validated by the
+        orchestrator's TFRule at generate() time.
+        """
+        if not isinstance(name, str) or not name or "/" in name or name.isdigit():
+            raise ValueError(f"sub-TF name {name!r} must be a non-empty path segment "
+                             f"(no '/', not all digits)")
+        if isinstance(samples, Position):
+            t0 = float(t_start if t_start is not None else 0.0)
+            samples = [(t0, samples)]
+        samples = [(float(t), pos) for t, pos in samples]
+        if not samples:
+            raise ValueError(f"sub-TF {name!r} needs at least one position sample")
+        for _t, pos in samples:
+            if not isinstance(pos, Position):
+                raise ValueError(f"sub-TF {name!r} @ t={_t}: sample must be a Position "
+                                 f"(EphemerisPosition/RelativePosition)")
+        spec = {"name": name, "samples": samples,
+                "t_start": None if t_start is None else float(t_start),
+                "t_end": None if t_end is None else float(t_end)}
+        self.sub_tfs.append(spec)
+        # Record the topics-list connection (one full-list record carrying
+        # every segment path of this sub-TF).
+        runs = _runs_of(samples)
+        base = subtf_topic(name)
+        paths = [base if i == 1 else f"{base}/{i}" for i in range(1, len(runs) + 1)]
+        cat = connect_at if connect_at is not None else (
+            spec["t_start"] if spec["t_start"] is not None else min(t for t, _ in samples))
+        self.connect(float(cat), *paths)
+        return spec
 
     def set_topics(self, t, *paths) -> None:
         """Record the COMPLETE subscription list at time `t`.
@@ -715,17 +782,11 @@ class MissionObject:
         new = [p for p in self.topics_at(t) if p not in drop]
         self.set_topics(t, *new)
 
-    def _position_runs(self) -> list[list[tuple[float, Position]]]:
+    def _tf_runs(self) -> list[list[tuple[float, Position]]]:
         """Segment the canonical position series into contiguous runs that
         share the same position description (kind + reference identity) —
-        the same grouping the format uses for position segments."""
-        runs: list[list[tuple[float, Position]]] = []
-        for sample in self.position_samples:
-            key = _position_segment_key(sample[1])
-            if not runs or _position_segment_key(runs[-1][-1][1]) != key:
-                runs.append([])
-            runs[-1].append(sample)
-        return runs
+        the same grouping the format uses for TF segments."""
+        return _runs_of(self.position_samples)
 
     def _on_change_samples(self) -> list[dict]:
         """Snapshot dicts emitted to the bag: ONLY on change. An Object
@@ -753,24 +814,42 @@ class MissionObject:
     def to_dict(self):
         d = {"id": self.id, "label": self.label, "parent": self.parent or None,
              "samples": self._on_change_samples()}
-        runs = self._position_runs()
+        runs = self._tf_runs()
         if runs:
             # Link records: one per segment, at the segment's first sample
             # time, pointing at the segment's stored generated topic.
-            d["position_refs"] = {
+            d["tf_refs"] = {
                 "t": [run[0][0] for run in runs],
-                "topics": [position_topic(self.id, i) for i in range(1, len(runs) + 1)],
+                "topics": [tf_topic(self.id, i) for i in range(1, len(runs) + 1)],
             }
+        elif self.snapshots:
+            # Abstract object (no main TF): one empty-address link record at
+            # born — marks "no main TF" and anchors the object's position in
+            # the recording-dict order (every object writes a TFRef record).
+            d["tf_refs"] = {"t": [self.snapshots[0].t], "topics": [""]}
         if self.connections:
             d["connections"] = {"t": [t for t, _ in self.connections],
                                 "topics": [list(paths) for _, paths in self.connections]}
         return d
 
-    def generated_position_topics(self) -> list[dict]:
-        """The stored generated position topic dicts for this object (one
-        per position segment), declared in /mviz/meta with full TopicInfo."""
-        return [_generated_topic_dict(self.id, i, run)
-                for i, run in enumerate(self._position_runs(), 1)]
+    def generated_tf_topics(self, duration_s=None) -> list[dict]:
+        """The stored generated TF topic dicts for this object: one per main-TF
+        segment plus one per sub-TF segment, declared in /mviz/meta with full
+        TopicInfo. Sub-TF windows default to [first sample, duration_s]."""
+        topics = [_generated_topic_dict(tf_topic(self.id), "main tf", i, run)
+                  for i, run in enumerate(self._tf_runs(), 1)]
+        for spec in self.sub_tfs:
+            samples = spec["samples"]
+            ts_all = [t for t, _ in samples]
+            t_start = spec["t_start"] if spec["t_start"] is not None else min(ts_all)
+            t_end = spec["t_end"]
+            if t_end is None:
+                t_end = duration_s if duration_s is not None else max(ts_all)
+            base = subtf_topic(spec["name"])
+            for i, run in enumerate(_runs_of(samples), 1):
+                topics.append(_generated_topic_dict(base, spec["name"], i, run,
+                                                    t_start=t_start, t_end=t_end))
+        return topics
 
 
 # ---------------------------------------------------------------------------
@@ -854,6 +933,11 @@ class Recording:
                                     dark=t.get("dark"),
                                     generated=t.get("generated", False)))
         by_path = {normalize_path(t["path"]): t for t in d.get("topics", [])}
+        # Main-TF addresses (TFRef-linked by any object) — generated /mviz/tf/
+        # topics connected via a topics list but NOT main-linked are sub-TFs.
+        main_linked = {normalize_path(a) for o2 in d.get("objects", [])
+                       for a in (o2.get("tf_refs") or {}).get("topics", []) if a}
+        claimed_subtf: set[str] = set()  # first connecting object owns the spec
         for o in d.get("objects", []):
             obj = MissionObject(o["id"], o.get("label"), o.get("parent"))
             for s in o.get("samples", []):
@@ -863,7 +947,7 @@ class Recording:
                                  geometry=geometry_from_dict(s.get("geometry")),
                                  state=s.get("state", 0), label=s.get("label"),
                                  parent=s.get("parent"))
-            refs = o.get("position_refs")
+            refs = o.get("tf_refs")
             if refs:
                 # Rebuild the canonical position series from the linked
                 # generated topics (link order = time order).
@@ -876,11 +960,53 @@ class Recording:
                     n = len(td["series"]["t"])
                     for i in range(n):
                         obj.position_samples.append(
-                            (float(td["series"]["t"][i]), _position_from_series_row(td, i)))
+                            (float(td["series"]["t"][i]), _tf_from_series_row(td, i)))
             conn = o.get("connections")
             if conn:
                 for ct, paths in zip(conn["t"], conn["topics"]):
                     obj.set_topics(ct, *paths)
+            # Rebuild sub-TF specs: generated /mviz/tf/ topics connected to
+            # this object that no object main-links. The FIRST object (in
+            # recording order) connecting to a shared sub-TF owns the spec.
+            # Spec order = first-appearance order in the topics-list records
+            # (the order add_tf/connect listed the paths) — a sorted() sweep
+            # would lose it and change the generated-topic emission order.
+            seen_paths: set[str] = set()
+            ordered_paths: list[str] = []
+            for _ct, paths in obj.connections:
+                for p in paths:
+                    np = normalize_path(p)
+                    if np not in seen_paths:
+                        seen_paths.add(np)
+                        ordered_paths.append(np)
+            groups: dict[str, list[str]] = {}
+            for pth in ordered_paths:
+                if not pth.startswith(TF_PREFIX + "/") or pth in main_linked:
+                    continue
+                td = by_path.get(pth)
+                if td is None or not td.get("generated"):
+                    continue
+                base = pth[len(TF_PREFIX) + 1:]
+                m = re.match(r"^(.*?)(?:/\d+)?$", base)
+                name = m.group(1)
+                if name in claimed_subtf:
+                    continue
+                groups.setdefault(name, []).append(pth)
+            for name, paths in groups.items():
+                seg_topics = [by_path[pth] for pth in paths]
+                samples = []
+                for td in seg_topics:
+                    n = len(td["series"]["t"])
+                    for i in range(n):
+                        samples.append((float(td["series"]["t"][i]),
+                                        _tf_from_series_row(td, i)))
+                samples.sort(key=lambda s: s[0])
+                obj.sub_tfs.append({
+                    "name": name, "samples": samples,
+                    "t_start": min(float(td["t_start"]) for td in seg_topics),
+                    "t_end": max(float(td["t_end"]) for td in seg_topics),
+                })
+                claimed_subtf.add(name)
             rec.add_object(obj)
         return rec
 
@@ -900,9 +1026,14 @@ class Recording:
         read→write round-trips reproduce the same topics and link records."""
         topics = [t.to_dict() for t in self.topics if not t.generated]
         objects = []
+        seen_generated: set[str] = set()
         for o in self.objects:
             objects.append(o.to_dict())
-            topics.extend(o.generated_position_topics())
+            for td in o.generated_tf_topics(self.duration_s):
+                if td["path"] in seen_generated:
+                    continue  # shared sub-TF already emitted by another object
+                seen_generated.add(td["path"])
+                topics.append(td)
         return {"schema_version": self.SCHEMA_VERSION,
                 "name": self.name, "epoch": self.epoch,
                 "duration_s": float(self.duration_s),

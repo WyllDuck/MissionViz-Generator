@@ -14,13 +14,13 @@ Schema 3.0-bag (object-based). The recording dict shape:
      "objects": [{"id", "label", "parent",
                   "samples": [{"t", "state", "label"?, "parent"?,
                                "geometry": {...marker...} | None}],   # on change, no position
-                  "position_refs": {"t": [...], "topics": [addr, ...]},  # PositionRef links
+                  "tf_refs": {"t": [...], "topics": [addr, ...]},  # TFRef links
                   "connections": {"t": [...], "topics": [[path, ...], ...]}}]}
 
-Position lives in generated topics under /mviz/position/<id>[/n] (ordinary
+Position lives in generated topics under /mviz/tf/<id>[/n] (ordinary
 entries of "topics", flagged "generated": True, declared in /mviz/meta);
-objects link to them by address through position_refs (PositionRef messages
-on /mviz/objects/<id>/position).
+objects link to them by address through tf_refs (TFRef messages
+on /mviz/objects/<id>/tf).
 
 `type` is the display kind (quaternion | scalar | text | matrix | ephemeris |
 relative_state) and maps to a ROS message type via ROS_TYPE_FOR_KIND.
@@ -31,7 +31,7 @@ from pathlib import Path
 from missionviz_msgs.bagio import (ROS_TYPE_FOR_KIND, META_TOPIC, EVENTS_TOPIC,
                                    OBJECTS_TOPIC, MARKER_TYPES, STATE_ACTIVE,
                                    POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE,
-                                   connections_topic, position_link_topic, normalize_path)
+                                   connections_topic, tf_link_topic, normalize_path)
 
 from .rosbag import Rosbag
 
@@ -74,7 +74,7 @@ def _quat(v) -> dict:
 
 def _position_fields(pos: dict) -> tuple[int, dict, dict]:
     """Position encoder for Event locations (events keep inline positions;
-    object position lives in the generated /mviz/position/<id> topics).
+    object position lives in the generated /mviz/tf/<id> topics).
 
     Returns (position_kind, ephemeris_fields, relative_fields)."""
     if pos.get("type") == "ephemeris":
@@ -165,7 +165,7 @@ def object_fields(obj: dict, sample: dict) -> dict:
     Static fields (id/label/parent) default to the object-level values and can
     be overridden per sample; `state` defaults to active; `geometry` is
     optional per sample. Position is NOT part of the message — it lives in
-    the generated /mviz/position/<id> topics linked via position_refs.
+    the generated /mviz/tf/<id> topics linked via tf_refs.
     """
     fields = {
         "id": obj["id"],
@@ -199,12 +199,21 @@ def write_bag(path, rec: dict, typestore=None, compression: str = "lz4") -> Path
             for sample in obj.get("samples", []):
                 bag.append(OBJECTS_TOPIC, float(sample["t"]), msg_type="missionviz_msgs/Object",
                            fields=object_fields(obj, sample))
-            refs = obj.get("position_refs")
-            if refs:
-                for rt, addr in zip(refs["t"], refs["topics"]):
-                    bag.append(position_link_topic(obj["id"]), float(rt),
-                               msg_type="missionviz_msgs/PositionRef",
-                               fields={"topic": normalize_path(addr) if addr else ""})
+            refs = obj.get("tf_refs") or {}
+            records = list(zip(refs.get("t", []), refs.get("topics", [])))
+            if not records:
+                # Every object writes at least one TFRef record: an empty
+                # address marks an abstract object (no main TF). The
+                # per-object /mviz/objects/<id>/tf connection is also what
+                # lets read_bag recover the recording-dict object order (the
+                # snapshot stream itself is timestamp-merged on read).
+                samples = obj.get("samples", [])
+                if samples:
+                    records = [(float(samples[0]["t"]), "")]
+            for rt, addr in records:
+                bag.append(tf_link_topic(obj["id"]), float(rt),
+                           msg_type="missionviz_msgs/TFRef",
+                           fields={"topic": normalize_path(addr) if addr else ""})
             conn = obj.get("connections")
             if conn:
                 for t, paths in zip(conn["t"], conn["topics"]):

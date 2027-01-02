@@ -20,9 +20,10 @@ its series columns:
 | `matrix` | `std_msgs/Float64MultiArray` | `t`, `v` (N×R×C) + row/column labels | labeled matrices, e.g. aerodynamic coefficients |
 
 > **Note:** the `ephemeris` / `relative_state` kinds also cover the
-> **module-generated position topics** under `/mviz/position/<id>` — the one
+> **module-generated TF topics** under `/mviz/tf/` (main TFs at
+> `/mviz/tf/<id>`, sub-TF frames at `/mviz/tf/<name>`) — the one
 > system-owned exception to "data topics live under their own structure"
-> (see [Objects](02-objects.md#generated-position-topics-stored-declared-linked-by-address)).
+> (see [Objects](02-objects.md#tf-topics-stored-declared-linked-by-address)).
 
 String metadata columns (`frame_id`, `reference_id`, ...) ride along as
 per-sample string columns in the wire encoding (see

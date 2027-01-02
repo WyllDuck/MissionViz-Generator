@@ -33,10 +33,10 @@ flowchart LR
 | Class | What it is |
 |---|---|
 | `Recording(name, epoch, duration_s)` | the whole recording; `add_event` / `add_event_at` (absolute time) / `add_segment` / `add_topic` / `add_object`, then `generate(path)` |
-| `MissionObject(id, label, parent)` | an object: `add_snapshot(t, position, geometry, state, ...)` builds its time series; `set_topics` / `connect` / `disconnect` record its **time-varying topic subscriptions** |
+| `MissionObject(id, label, parent)` | an object: `add_snapshot(t, position, geometry, state, ...)` builds its time series (position becomes the object's **main TF**); `add_tf(name, samples, ...)` declares a **sub-TF** frame with no object of its own (sensor, attachment point — connected via the topics list); `set_topics` / `connect` / `disconnect` record its **time-varying topic subscriptions** |
 | `DataTopic(path, kind, series, ...)` | a free-form data topic under its own structure; `kind` selects the message type (see [Data topics](03-data-topics.md)) |
 | `Event(t, name, kind, position, shape, color)` / `Segment(name, t_start, t_end)` | timeline markers; `shape`/`color` style the marker and must be consistent per kind group (`EventStyleRule`) — see [Events and segments](04-events-and-segments.md) |
-| `EphemerisPosition(...)` / `RelativePosition(...)` | the only two possible positions — absolute or relative (see [Objects](02-objects.md)). Each snapshot takes the position it has **at that time**: switching between them mid-recording (and changing a relative position's `reference_id`) is legal — at `generate()` the module splits the position into per-segment **stored** topics under `/mviz/position/<id>` and writes the link records (see [Changing position kind and reference frame mid-recording](02-objects.md#changing-position-kind-and-reference-frame-mid-recording)) |
+| `EphemerisPosition(...)` / `RelativePosition(...)` | the only two possible positions — absolute or relative (see [Objects](02-objects.md)). Each snapshot takes the position it has **at that time**: switching between them mid-recording (and changing a relative position's `reference_id`) is legal — at `generate()` the module splits the position into per-segment **stored** topics under `/mviz/tf/<id>` and writes the link records (see [Changing position kind and reference frame mid-recording](02-objects.md#changing-position-kind-and-reference-frame-mid-recording)) |
 | `PrimitiveGeometry(...)` / `MeshGeometry(...)` | RViz-style marker geometry: cube/sphere/cylinder/... primitives or a mesh file address |
 | `State.ACTIVE` / `State.DEACTIVATED` / `State.IDLE` | object alive/dead/idle state on a snapshot — **sticky**: omitting `state` in `add_snapshot` inherits the previous snapshot's state (ACTIVE for the first), so position-only updates never change it accidentally; IDLE = alive but not drawn (see [Objects](02-objects.md#idle--alive-but-not-drawn)) |
 
@@ -218,15 +218,17 @@ rec.add_object(payload)
 
 1. **The orchestrator polices the rules** — reserved `/mviz/` namespace, only
    the two missionviz position messages, object tree vs TF tree, connections
-   referencing declared topics (and only actual changes recorded), geometry
+   referencing declared topics (and only actual changes recorded), sub-TF
+   name/uniqueness rules (`TFRule`), geometry
    rules, active/deactivated state, time bounds and ordering. Any violation
    raises `RuleViolationError` with **one report listing all violations —
    nothing is written**. User errors are never corrected silently.
 2. **The translator writes the `.bag`** — the latched `/mviz/meta` catalog,
    events, Object messages (**only on state change**), per-object `TopicList`
-   connections, the **generated position topics** under `/mviz/position/<id>`
-   (one per position segment, declared in the catalog) with their
-   `PositionRef` link records, then the data topics. The file is published
+   connections, the **generated TF topics** under `/mviz/tf/` — main TFs
+   at `/mviz/tf/<id>` (one per position segment) and sub-TF frames at
+   `/mviz/tf/<name>` (from `add_tf`) — declared in the catalog, with the
+   main TFs' `TFRef` link records, then the data topics. The file is published
    **atomically** (temp file + rename), so a running app never reads a
    half-written bag; it picks the new recording up with the **⟳** button or
    auto-refresh.
@@ -273,9 +275,10 @@ What read-back normalizes (bag content is unaffected):
 | times | recovered from the bag timestamps at **1 ns resolution** (event times come from the `Event.t` float64 field and round-trip exactly) |
 | catalog `units` | the stored string (comma-joined if several) |
 | series metadata columns (`frame`, `frame_id`, ...) | a single scalar when every sample agrees, else one value per sample |
-| object order | the bag's connection-record order — the order the recording was written in |
+| object order | the bag's connection-record order (each object's `/mviz/objects/<id>/tf` connection is created in write order) — the order the recording was written in |
 | object label/parent | object-level values from the first snapshot; a sample carries its own only when it differs |
-| object position | rebuilt into the canonical `position_samples` series by joining the object's `position_refs` links to the generated `/mviz/position/<id>` topics — the Python API stays snapshot-based |
+| object position | rebuilt into the canonical `position_samples` series by joining the object's `tf_refs` links to the generated `/mviz/tf/<id>` topics — the Python API stays snapshot-based |
+| sub-TFs | rebuilt as `add_tf` specs from the generated `/mviz/tf/<name>` topics the object's topics list connects to (first connecting object owns a shared sub-TF) |
 
 ### BagReader — the serving reader
 

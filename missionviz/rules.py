@@ -8,9 +8,9 @@ and nothing is written when a rule fails.
 The rules encode the recording format agreed for schema 3.0-bag:
 - data topics live under their OWN structure, never under the reserved /mviz/
   namespace — except the system-generated position topics under
-  /mviz/position/<id> (ReservedNamespaceRule)
+  /mviz/tf/<id> (ReservedNamespaceRule)
 - object positions are only the two missionviz messages (EphemerisSample /
-  RelativeState), stored in generated /mviz/position/<id> topics linked by
+  RelativeState), stored in generated /mviz/tf/<id> topics linked by
   address; abstract objects have no position and no geometry, real objects
   need one (PositionRule, GeometryRule)
 - the object tree (MissionObject.parent) is distinct from the position/TF
@@ -34,7 +34,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from missionviz_msgs.bagio import MARKER_TYPES, POSITION_PREFIX, normalize_path
+from missionviz_msgs.bagio import MARKER_TYPES, TF_PREFIX, normalize_path
 from missionviz_msgs.types import epoch_to_ns
 
 from .model import (Recording, Position, EphemerisPosition, RelativePosition,
@@ -78,7 +78,7 @@ class ReservedNamespaceRule(Rule):
         for t in rec.topics:
             p = normalize_path(t.path)
             if getattr(t, "generated", False):
-                continue  # system-generated position topic (/mviz/position/<id>)
+                continue  # system-generated position topic (/mviz/tf/<id>)
             if p == self.RESERVED or p.startswith(self.RESERVED + "/"):
                 out.append(_violation(self, f"data topic {p!r} uses the reserved /mviz/ "
                                             f"namespace — data topics must live under their own structure"))
@@ -91,14 +91,16 @@ class ReservedNamespaceRule(Rule):
 
 class PositionRule(Rule):
     """Positions are only the two missionviz messages (stored in the generated
-    /mviz/position/<id> topics); abstract objects have none; relative edges
-    reference existing objects (the TF tree)."""
+    /mviz/tf/<id> topics); abstract objects have none; relative edges
+    reference existing objects or sub-TF frames (the TF tree)."""
 
     name = "position"
 
     def check(self, rec: Recording) -> list[Violation]:
         out = []
         ids = {o.id for o in rec.objects}
+        subtf_names = {spec["name"] for o in rec.objects for spec in o.sub_tfs}
+        frames = ids | subtf_names
         for o in rec.objects:
             if not o.snapshots:
                 out.append(_violation(self, f"object {o.id!r} has no snapshots — objects are a "
@@ -120,6 +122,24 @@ class PositionRule(Rule):
                         if pos.target_id != o.id:
                             out.append(_violation(self, f"object {o.id!r} @ t={t}: target_id "
                                                         f"{pos.target_id!r} must be the object itself"))
+            for spec in o.sub_tfs:
+                for t, pos in spec["samples"]:
+                    if not isinstance(pos, Position):
+                        out.append(_violation(self, f"sub-TF {spec['name']!r} @ t={t}: sample must be "
+                                                    f"a Position (EphemerisPosition/RelativePosition)"))
+                        continue
+                    if isinstance(pos, RelativePosition):
+                        if not pos.reference_id or not pos.target_id:
+                            out.append(_violation(self, f"sub-TF {spec['name']!r} @ t={t}: relative "
+                                                        f"position needs reference_id and target_id"))
+                        else:
+                            if pos.reference_id not in frames:
+                                out.append(_violation(self, f"sub-TF {spec['name']!r} @ t={t}: "
+                                                            f"reference_id {pos.reference_id!r} is not an "
+                                                            f"object or sub-TF frame (unknown TF parent)"))
+                            if pos.target_id != spec["name"]:
+                                out.append(_violation(self, f"sub-TF {spec['name']!r} @ t={t}: target_id "
+                                                            f"{pos.target_id!r} must be the sub-TF itself"))
         for ev in rec.events:
             if ev.position is not None and not isinstance(ev.position, Position):
                 out.append(_violation(self, f"event {ev.name!r} @ t={ev.t}: position must be a "
@@ -167,6 +187,11 @@ class ConnectionRule(Rule):
         out = []
         declared = {normalize_path(t.path) for t in rec.topics}
         for o in rec.objects:
+            # generated TF topics (main TFs + sub-TFs) are declared in /mviz/meta
+            # by the module — connections may reference them
+            for gd in o.generated_tf_topics(rec.duration_s):
+                declared.add(normalize_path(gd["path"]))
+        for o in rec.objects:
             for t, paths in o.connections:
                 for p in paths:
                     if normalize_path(p) not in declared:
@@ -176,6 +201,62 @@ class ConnectionRule(Rule):
                 if p0 == p1:
                     out.append(_violation(self, f"object {o.id!r} re-records an identical topic list "
                                                 f"at t={t1} (previous at t={t0}) — record only changes"))
+        return out
+
+
+class TFRule(Rule):
+    """Sub-TF frames (added with `add_tf`) live in the global /mviz/tf/<name>
+    namespace: names must be valid path segments, must not collide with an
+    object id (an object's main TF lives at /mviz/tf/<id>) and must be unique
+    across the whole recording; sample times must be ordered and in bounds."""
+
+    name = "tf"
+
+    def check(self, rec: Recording) -> list[Violation]:
+        out = []
+        ids = {o.id for o in rec.objects}
+        seen: dict[str, str] = {}
+        dur = float(rec.duration_s)
+        for o in rec.objects:
+            for spec in o.sub_tfs:
+                name = spec["name"]
+                where = f"object {o.id!r} sub-TF {name!r}"
+                if not isinstance(name, str) or not name or "/" in name or name.isdigit():
+                    out.append(_violation(self, f"{where}: name must be a non-empty path segment "
+                                                f"(no '/', not all digits)"))
+                    continue
+                if name in ids:
+                    out.append(_violation(self, f"{where}: name collides with object id {name!r} "
+                                                f"(its main TF lives at /mviz/tf/{name})"))
+                if name in seen:
+                    out.append(_violation(self, f"{where}: duplicate sub-TF name — already declared "
+                                                f"on object {seen[name]!r} (the /mviz/tf/ namespace "
+                                                f"is global)"))
+                else:
+                    seen[name] = o.id
+                samples = spec["samples"]
+                if not samples:
+                    out.append(_violation(self, f"{where}: needs at least one position sample"))
+                    continue
+                prev = None
+                for t, _pos in samples:
+                    if prev is not None and t < prev:
+                        out.append(_violation(self, f"{where} @ t={t}: sample times must be "
+                                                    f"non-decreasing"))
+                        break
+                    prev = t
+                for t, _pos in samples:
+                    if not (0.0 <= t <= dur):
+                        out.append(_violation(self, f"{where} @ t={t}: sample time outside the "
+                                                    f"recording [0, {dur}]"))
+                        break
+                t0, t1 = spec.get("t_start"), spec.get("t_end")
+                if t0 is not None and not (0.0 <= t0 <= dur):
+                    out.append(_violation(self, f"{where}: t_start={t0} outside [0, {dur}]"))
+                if t1 is not None and not (0.0 <= t1 <= dur):
+                    out.append(_violation(self, f"{where}: t_end={t1} outside [0, {dur}]"))
+                if t0 is not None and t1 is not None and t0 > t1:
+                    out.append(_violation(self, f"{where}: t_start={t0} after t_end={t1}"))
         return out
 
 

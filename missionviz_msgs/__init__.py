@@ -27,11 +27,11 @@ encoding) — lives in the missionviz module's translator/ subfolder
 from .types import get_typestore, register_msgs
 from .bagio import (ROS_TYPE_FOR_KIND, KIND_FOR_ROS_TYPE,
                     META_TOPIC, EVENTS_TOPIC, OBJECTS_TOPIC,
-                    connections_topic, position_topic, normalize_path, epoch_to_ns)
+                    connections_topic, tf_topic, normalize_path, epoch_to_ns)
 
 __all__ = [
     "get_typestore", "register_msgs",
     "ROS_TYPE_FOR_KIND", "KIND_FOR_ROS_TYPE",
     "META_TOPIC", "EVENTS_TOPIC", "OBJECTS_TOPIC",
-    "connections_topic", "position_topic", "normalize_path", "epoch_to_ns",
+    "connections_topic", "tf_topic", "normalize_path", "epoch_to_ns",
 ]
