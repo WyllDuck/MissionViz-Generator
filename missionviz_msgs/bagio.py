@@ -53,6 +53,7 @@ MARKER_TYPE_NAMES = {v: k for k, v in MARKER_TYPES.items()}
 # State constants (Object.msg / Event.msg share the position constants)
 STATE_ACTIVE = 0
 STATE_DEACTIVATED = 1
+STATE_IDLE = 2
 # Event.msg position-location constants (events keep inline positions)
 POSITION_NONE = 0
 POSITION_EPHEMERIS = 1

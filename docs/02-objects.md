@@ -61,7 +61,7 @@ previous state of the same object id (field-by-field behavior below):
 | `id` | unique object id (used in reserved topic paths) |
 | `label` | display name |
 | `parent` | object-tree parent id, `""` = root — **not** the TF tree |
-| `state` | `STATE_ACTIVE = 0` · `STATE_DEACTIVATED = 1` · `STATE_IDLE = 2` (specified, see [Idle](#idle--alive-but-not-drawn) — app handling pending) |
+| `state` | `STATE_ACTIVE = 0` · `STATE_DEACTIVATED = 1` · `STATE_IDLE = 2` (alive but not drawn — see [Idle](#idle--alive-but-not-drawn)) |
 | `has_geometry` + `geometry` | RViz-style `visualization_msgs/Marker` 3D representation |
 | position | **not in the message** — stored as generated topics under `/mviz/position/<id>`, linked by address (see [Generated position topics](#generated-position-topics-stored-declared-linked-by-address)) |
 
@@ -144,7 +144,7 @@ served like any data topic.
 stateDiagram-v2
     [*] --> Active: first snapshot (object is born)
     Active --> Active: further ACTIVE snapshots (updates)
-    Active --> Idle: snapshot with state = IDLE (proposed)
+    Active --> Idle: snapshot with state = IDLE
     Idle --> Idle: further IDLE snapshots
     Idle --> Active: later ACTIVE snapshot (back to full drawing)
     Active --> Deactivated: snapshot with state = DEACTIVATED
@@ -159,10 +159,6 @@ stateDiagram-v2
 - Reactivation is allowed: a later `ACTIVE` snapshot clears the death.
 
 ### Idle — alive but not drawn
-
-> **Specified in the format, implementation pending** — the `STATE_IDLE`
-> constant, reader handling and app behavior described here are the agreed
-> semantics; the code does not implement them yet.
 
 An object can be **idle**: for a period of time it temporarily stops existing
 *in the views*, but it **remains alive** and can be brought back to full
@@ -179,6 +175,17 @@ to any topic:
 - **Lesser importance**: idle marks the object as present in the recording
   but de-emphasized (e.g. dimmed in the timeline) — exact presentation in
   the other views is an app-side follow-up.
+- **Catalog**: the reader exposes the idle periods on each object entry as
+  `idle: [[t1, t2], ...]` (key present only when non-empty); an idle period
+  starts at an `IDLE` snapshot and ends at the next `ACTIVE`/`DEACTIVATED`
+  snapshot (or at the recording end). The app hides the object's globe
+  entities and dims its timeline row while the playhead is inside a period.
+- **API**: in the `missionviz` module the snapshot `state` is **sticky**
+  like `label`/`parent` — `add_snapshot(t, position=...)` without a `state`
+  inherits the previous snapshot's state, so position-only updates during
+  an idle period do not accidentally reactivate the object. Pass
+  `state=State.IDLE` / `State.ACTIVE` / `State.DEACTIVATED` explicitly to
+  change it.
 - **Not topic silence**: idle is independent from a topic going **dark**
   ([Data topics](03-data-topics.md#dark-periods)) — dark means *a topic
   sends no messages*; idle means *an object is not drawn*. The two are

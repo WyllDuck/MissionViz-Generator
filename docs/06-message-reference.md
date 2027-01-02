@@ -145,7 +145,7 @@ topics. Source:
 | `id` | `string` | — | unique object id |
 | `label` | `string` | — | display name |
 | `parent` | `string` | — | object-tree parent id, `""` = root — **not** the position/TF tree |
-| `state` | `uint8` | — | `0` ACTIVE · `1` DEACTIVATED — deactivation kills the object (born = first snapshot, died = last deactivation) · `2` IDLE — specified semantics (alive but not drawn on the map), app handling pending (see [Objects](02-objects.md#idle--alive-but-not-drawn)) |
+| `state` | `uint8` | — | `0` ACTIVE · `1` DEACTIVATED — deactivation kills the object (born = first snapshot, died = last deactivation) · `2` IDLE — alive but not drawn on the map; an idle period runs from the IDLE snapshot to the next ACTIVE/DEACTIVATED snapshot (or the recording end), position topics keep emitting, idle never affects born/died (see [Objects](02-objects.md#idle--alive-but-not-drawn)) |
 | `has_geometry` | `bool` | — | `false` → no 3D representation |
 | position | — | — | **not in the message** — stored as generated topics under `/mviz/position/<id>`, linked via `/mviz/objects/<id>/position` (see [Objects](02-objects.md#generated-position-topics-stored-declared-linked-by-address)) |
 | `geometry` | `visualization_msgs/Marker` | — | RViz-style marker (fields below) |

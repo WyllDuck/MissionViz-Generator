@@ -38,7 +38,7 @@ flowchart LR
 | `Event(t, name, kind, position, shape, color)` / `Segment(name, t_start, t_end)` | timeline markers; `shape`/`color` style the marker and must be consistent per kind group (`EventStyleRule`) — see [Events and segments](04-events-and-segments.md) |
 | `EphemerisPosition(...)` / `RelativePosition(...)` | the only two possible positions — absolute or relative (see [Objects](02-objects.md)). Each snapshot takes the position it has **at that time**: switching between them mid-recording (and changing a relative position's `reference_id`) is legal — at `generate()` the module splits the position into per-segment **stored** topics under `/mviz/position/<id>` and writes the link records (see [Changing position kind and reference frame mid-recording](02-objects.md#changing-position-kind-and-reference-frame-mid-recording)) |
 | `PrimitiveGeometry(...)` / `MeshGeometry(...)` | RViz-style marker geometry: cube/sphere/cylinder/... primitives or a mesh file address |
-| `State.ACTIVE` / `State.DEACTIVATED` | object alive/dead state on a snapshot |
+| `State.ACTIVE` / `State.DEACTIVATED` / `State.IDLE` | object alive/dead/idle state on a snapshot — **sticky**: omitting `state` in `add_snapshot` inherits the previous snapshot's state (ACTIVE for the first), so position-only updates never change it accidentally; IDLE = alive but not drawn (see [Objects](02-objects.md#idle--alive-but-not-drawn)) |
 
 ## A complete example
 
@@ -252,7 +252,7 @@ rec.generate("my-launch-v2.bag")            # re-generate
   `Recording.from_bag()` builds the **model classes** through the public
   `add_*` API, ready to inspect and modify.
 - **Round-trip guarantee**: read → write reproduces the file **byte-for-byte**
-  (verified on the committed demo recording — all 489,911 messages). The same
+  (verified on the committed demo recording — all 489,912 messages). The same
   holds through the model level: `Recording.from_bag(path).generate(out)`
   reproduces `path` exactly, provided the orchestrator rules accept the
   imported recording.

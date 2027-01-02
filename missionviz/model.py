@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from enum import IntEnum
 import math
 
-from missionviz_msgs.bagio import (STATE_ACTIVE, STATE_DEACTIVATED,
+from missionviz_msgs.bagio import (STATE_ACTIVE, STATE_DEACTIVATED, STATE_IDLE,
                                    POSITION_NONE, POSITION_EPHEMERIS, POSITION_RELATIVE,
                                    MARKER_TYPES, normalize_path, position_topic)
 from missionviz_msgs.types import epoch_to_ns
@@ -119,6 +119,7 @@ class State(IntEnum):
     """Object snapshot state (missionviz_msgs/Object.state)."""
     ACTIVE = STATE_ACTIVE            # 0
     DEACTIVATED = STATE_DEACTIVATED  # 1 — kills the object at that instant
+    IDLE = STATE_IDLE                # 2 — alive but not drawn (idle period)
 
 
 class PositionKind(IntEnum):
@@ -656,8 +657,15 @@ class MissionObject:
         # topics + position_refs link records.
         self.position_samples: list[tuple[float, Position]] = []
 
-    def add_snapshot(self, t, position=None, geometry=None, state=State.ACTIVE,
+    def add_snapshot(self, t, position=None, geometry=None, state=None,
                      label=None, parent=None) -> Snapshot:
+        # State is STICKY like label/parent: omitting it means "unchanged"
+        # (the previous snapshot's state; ACTIVE for the first snapshot) —
+        # so position-only updates during an idle period do NOT accidentally
+        # reactivate the object. Pass State.ACTIVE / State.IDLE /
+        # State.DEACTIVATED explicitly to change the state.
+        if state is None:
+            state = self.snapshots[-1].state if self.snapshots else State.ACTIVE
         snap = Snapshot(t, position=position, geometry=geometry, state=state,
                         label=label, parent=parent)
         self.snapshots.append(snap)

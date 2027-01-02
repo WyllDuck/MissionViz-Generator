@@ -218,7 +218,7 @@ class GeometryRule(Rule):
 
 
 class StateRule(Rule):
-    """Snapshot state is active (0) or deactivated (1) — nothing else."""
+    """Snapshot state is active (0), deactivated (1) or idle (2) — nothing else."""
 
     name = "state"
 
@@ -226,9 +226,10 @@ class StateRule(Rule):
         out = []
         for o in rec.objects:
             for s in o.snapshots:
-                if int(s.state) not in (int(State.ACTIVE), int(State.DEACTIVATED)):
+                if int(s.state) not in (int(State.ACTIVE), int(State.DEACTIVATED),
+                                        int(State.IDLE)):
                     out.append(_violation(self, f"object {o.id!r} @ t={s.t}: invalid state "
-                                                f"{s.state!r} (ACTIVE=0 / DEACTIVATED=1)"))
+                                                f"{s.state!r} (ACTIVE=0 / DEACTIVATED=1 / IDLE=2)"))
         return out
 
 

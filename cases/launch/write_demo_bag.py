@@ -56,7 +56,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from missionviz.translator import write_bag
 from missionviz.model import (Recording, MissionObject, DataTopic, Event, Segment,
-                              position_from_dict, geometry_from_dict)
+                              State, position_from_dict, geometry_from_dict)
 
 DT = 0.5          # s
 T = 6000.0        # s, recording duration (ascent ~520 s + ~1.1 orbits after SECO)
@@ -1268,6 +1268,12 @@ def build_demo_recording() -> dict:
                 positions = _relative_snapshot_position(object_id, series, query_t)
             geometry = GEOMETRY.get(object_id)
             for i, ((t, state), pos) in enumerate(zip(timed_samples, positions)):
+                # The satellite rides onboard until separation (T+520): IDLE —
+                # alive, its position topic keeps emitting, but it is not
+                # drawn (the docking / travelling-together example). At
+                # separation it returns to ACTIVE.
+                if object_id == "satellite" and t < T_SEP:
+                    state = State.IDLE
                 obj.add_snapshot(t, position=position_from_dict(pos), state=state,
                                  geometry=(geometry_from_dict(geometry)
                                            if i == 0 and geometry is not None else None))
@@ -1370,7 +1376,7 @@ def validate_demo_recording(rec: dict) -> None:
         positioned_addrs = [a for a in refs["topics"] if a]
         abstract = not positioned_addrs
         for sample in samples:
-            require(sample.get("state", 0) in (0, 1), f"{object_id} invalid state")
+            require(sample.get("state", 0) in (0, 1, 2), f"{object_id} invalid state")
             require("position" not in sample,
                     f"{object_id} snapshot carries inline position (moved to generated topics)")
             geometry = sample.get("geometry")
@@ -1501,6 +1507,14 @@ def validate_demo_recording(rec: dict) -> None:
         for row in gen["series"]["position"]:
             require(np.allclose(row, offset, atol=2e-6, rtol=0),
                     f"{object_id} fixed offset changed")
+
+    # The satellite is IDLE while riding onboard (T+0 .. separation T+520):
+    # alive, position topic emitting, but not drawn; ACTIVE from separation on.
+    sat_samples = objects["satellite"]["samples"]
+    require([s["t"] for s in sat_samples] == [0.0, 520.0],
+            "satellite on-change snapshots changed (expected born IDLE + ACTIVE at separation)")
+    require(sat_samples[0].get("state") == 2 and sat_samples[1].get("state") == 0,
+            "satellite idle/active states changed")
 
     # Deactivation snapshots are exact and final; the kick stage deactivates
     # at the recording boundary.

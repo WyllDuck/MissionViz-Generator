@@ -53,7 +53,7 @@ from rosbags.typesys.msg import normalize_msgtype, denormalize_msgtype
 
 from missionviz_msgs.bagio import (KIND_FOR_ROS_TYPE, META_TOPIC, EVENTS_TOPIC,
                                    OBJECTS_TOPIC, MARKER_TYPE_NAMES, STATE_ACTIVE,
-                                   STATE_DEACTIVATED, POSITION_NONE, POSITION_EPHEMERIS,
+                                   STATE_DEACTIVATED, STATE_IDLE, POSITION_NONE, POSITION_EPHEMERIS,
                                    POSITION_RELATIVE, POSITION_PREFIX, connections_topic,
                                    position_link_topic, normalize_path)
 from missionviz_msgs.matrix import MATRIX_ROS_TYPE, matrix_from_message
@@ -198,7 +198,7 @@ def _read_objects(reader, ts, conn, epoch_ns, errors) -> tuple[list[dict], dict]
                                   "_first_parent": m.parent, "_last_state": STATE_ACTIVE}
             order.append(oid)
         state = int(m.state)
-        if state not in (STATE_ACTIVE, STATE_DEACTIVATED):
+        if state not in (STATE_ACTIVE, STATE_DEACTIVATED, STATE_IDLE):
             errors.append(f"object {oid!r} at T+{t:.3f}s: invalid state {state} — "
                           f"previous state kept")
             state = obj["_last_state"]
@@ -710,7 +710,9 @@ class BagReader:
         position): it lives in the generated /mviz/position/<id> topics,
         joined via the PositionRef link records read in _read_position_refs.
         Each object record:
-        {id, label, parent, born, died, state, geometry, position_refs}.
+        {id, label, parent, born, died, state, geometry, position_refs, idle}.
+        `idle` lists the [t1, t2] periods in which the object is alive but
+        not drawn (STATE_IDLE snapshots); position topics keep emitting.
         """
         conn = self.connections.get(OBJECTS_TOPIC)
         objects: dict[str, dict] = {}
@@ -735,7 +737,7 @@ class BagReader:
                 self._error(f"object snapshot at T+{t:.3f}s: empty object id — snapshot ignored")
                 continue
             state = int(m.state)
-            if state not in (0, STATE_DEACTIVATED):
+            if state not in (STATE_ACTIVE, STATE_DEACTIVATED, STATE_IDLE):
                 self._error(f"object '{oid}' at T+{t:.3f}s: invalid state {state} — state ignored")
                 state = None  # keep previous state
             obj = objects.get(oid)
@@ -744,6 +746,7 @@ class BagReader:
                     "id": oid, "label": "", "parent": "", "born": t, "died": None,
                     "state": 0, "geometry": None, "_last_state": 0,
                     "position_refs": {"t": [], "topics": []},
+                    "idle": [], "_idle_start": None,
                 }
                 order.append(oid)
             if m.label:
@@ -753,8 +756,19 @@ class BagReader:
             if state is not None:
                 if state == STATE_DEACTIVATED and obj["_last_state"] != STATE_DEACTIVATED:
                     obj["died"] = t
-                elif state == 0 and obj["_last_state"] == STATE_DEACTIVATED:
-                    obj["died"] = None  # reactivated
+                elif state == STATE_ACTIVE and obj["_last_state"] == STATE_DEACTIVATED:
+                    obj["died"] = None  # reactivated (IDLE does not clear death)
+                # Idle periods: an IDLE snapshot starts one; the next
+                # ACTIVE/DEACTIVATED snapshot ends it. Position topics keep
+                # emitting throughout — only drawing stops.
+                if state == STATE_IDLE:
+                    # only while alive — an IDLE snapshot on a dead object
+                    # changes nothing (reactivation requires ACTIVE)
+                    if obj["_idle_start"] is None and obj["died"] is None:
+                        obj["_idle_start"] = t
+                elif obj["_idle_start"] is not None:
+                    obj["idle"].append([obj["_idle_start"], t])
+                    obj["_idle_start"] = None
                 obj["_last_state"] = state
                 obj["state"] = state
             if m.has_geometry:
@@ -769,7 +783,13 @@ class BagReader:
         for oid in order:
             obj = objects[oid]
             obj.pop("_last_state")
-            if obj["state"] != STATE_DEACTIVATED:
+            if obj["_idle_start"] is not None:
+                # still idle at the end of the recording (alive — a death
+                # would have closed the period in the loop above): the
+                # object stays not-drawn until the recording ends
+                obj["idle"].append([obj["_idle_start"], self.duration_s])
+            obj.pop("_idle_start")
+            if obj["state"] == STATE_ACTIVE:
                 obj["died"] = None
             obj["topics"] = []  # filled by _read_connections
             obj["connections"] = {"t": [], "topics": []}
@@ -1023,7 +1043,8 @@ class BagReader:
                 "parent": obj["parent"] or None,
                 "born": float(obj["born"]),
                 "died": float(obj["died"]) if obj["died"] is not None else None,
-                "state": "deactivated" if obj["state"] == STATE_DEACTIVATED else "active",
+                "state": ("deactivated" if obj["died"] is not None
+                          else "idle" if obj["state"] == STATE_IDLE else "active"),
                 "abstract": bool(obj["abstract"]),
                 "position_type": obj["position_type"],
                 "position_topic": obj["position_topic"],
@@ -1035,6 +1056,8 @@ class BagReader:
                 "topics": obj["topics"],
                 "connections": obj["connections"],
             })
+            if obj.get("idle"):
+                objects[-1]["idle"] = [[float(a), float(b)] for a, b in obj["idle"]]
         return {
             "schema_version": "3.0-bag",
             "name": meta.name, "epoch": meta.epoch, "duration_s": self.duration_s,
